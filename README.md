@@ -55,7 +55,7 @@ This file contains critical configuration values, including:
 Additionally, the EXE version (Version-1.0.0.4) is hardcoded.
 
 **2. Log File Creation:**
-The script creates a log file named Customer_Platform_Health_Check.log in the same directory to record all actions and errors.
+The script creates a log file named Customer_Platform_Health_Check_date_time.log (timestamped file) in the configured output directory to record all actions and errors.
 
 **3. CSS Configuration Update:**
 Fetches the CSS port number and hostname from the AIP Console.
@@ -83,7 +83,7 @@ Performs various health checks, including:
 	2. 	Host Name
 	3. 	Application Details
 - Creates an HTML file summarizing the results in a table format.
-- Saves the file in the configured directory. 
+- Saves the timestamped file in the configured output directory. 
 
 
 ### Main Functionalities(Methods):
