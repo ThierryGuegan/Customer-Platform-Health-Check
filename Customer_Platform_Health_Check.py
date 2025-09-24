@@ -10,7 +10,6 @@ import subprocess
 from datetime import datetime
 from requests.auth import HTTPBasicAuth
 
-
 class Platform():
 
     def __init__(self, css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url):
@@ -512,8 +511,11 @@ class Platform():
             for i in range(len(row)):
                 if row[i].startswith("WARN"):
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#FCD12A;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
-                elif row[i].startswith("KO") or row[i].startswith("ERR"):
+                elif row[i].startswith("KO"):
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}<span style='color:black;'>{row[i][2:]}</span>\n  </td>"
+                elif row[i].startswith("ERR"):
+                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:3]}<span style='color:black;'>{row[i][3:]}</span>\n  </td>"
+
                 else:
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'>{row[i]}</td>\n"
 
@@ -537,8 +539,10 @@ class Platform():
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse;'> {row[i]}</td>\n"
                 elif row[i].startswith("WARN"):
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#FCD12A;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
-                elif row[i].startswith("KO") or row[i].startswith("ERR") or row[i].startswith("N/A"):
+                elif row[i].startswith("KO"):
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}<span style='color:black;'>{row[i][2:]}</span>\n  </td>"
+                elif row[i].startswith("ERR") or row[i].startswith("N/A"):
+                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:3]}<span style='color:black;'>{row[i][3:]}</span>\n  </td>"
                 else:
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'>{row[i]}</td>\n"
 
@@ -568,11 +572,15 @@ if __name__ == "__main__":
         warnDays = data['warnDays']
         dashboard_url = data['dashboard_url']
         html_file_path = data['html_file_path']
-        exe_version = 'Version-1.0.0.4'
+        exe_version = 'Version-1.0.0.5'
 
         isExist = os.path.exists(current_directory)
 
-        logging.basicConfig(filename= current_directory + "\\Customer_Platform_Health_Check.log", level=logging.INFO, format="%(asctime)s %(message)s", filemode='w')
+        # Write logs to a file. Create output filename based on the file name and timestamp
+        current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
+        Customer_Platform_Health_Check_log = f'\\Customer_Platform_Health_Check_{current_time}.log' 
+
+        logging.basicConfig(filename= html_file_path + Customer_Platform_Health_Check_log, level=logging.INFO, format="%(asctime)s %(message)s", filemode='w')
 
         # logging.info('-----------------------------------------------------------------------------------------------------------------------------------------------')
 
@@ -634,13 +642,14 @@ if __name__ == "__main__":
         # Generate HTML table for applications informations 
         html_table = platform_obj.create_html_table(table_data, table_data_general_status, host_name, current_date_time, exe_version)
 
-        # Write HTML to a file
-        local_html_path = html_file_path + f'\\{host_name}.html' 
+        # Write HTML to a file. Create output filename based on the host name and timestamp
+        current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
+        local_html_path = html_file_path + f'\\{host_name}_{current_time}.html' 
         with open( local_html_path, "w") as file:
             file.write(html_table)
 
-        print(f"{host_name}.html is created and saved at location -> {local_html_path}")
-        logging.info(f"{host_name}.html is created and saved at location -> {local_html_path}")
+        print(f"report for {host_name} is created and saved at location -> {local_html_path}")
+        logging.info(f"report for {host_name} is created and saved at location -> {local_html_path}")
 
     except Exception as e:
         print('some exception has occured! while executing __main__ function.\n Please resolve them or contact developers.')
