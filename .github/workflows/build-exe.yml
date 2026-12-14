@@ -1,16 +1,20 @@
 name: Build EXE
 
 # Runs the tests, then builds Customer_Platform_Health_Check.exe on Windows with PyInstaller.
-# - On every push that changes the script or its build files: the EXE is available
-#   as an artifact of the run (Actions tab > run > Artifacts).
+# - On every pull request, and on every push to main that changes the script or its
+#   build files: the EXE is available as an artifact of the run (Actions tab > run >
+#   Artifacts). Its "build" check is required to merge into main.
 # - On a tag such as v1.0.0.8: the EXE is also attached to a GitHub release.
 # - It can also be started by hand from the Actions tab (Run workflow), and it is
 #   called by the "Release" workflow.
 # The version comes from the VERSION file only.
 
 on:
+  # Every pull request runs the build, whatever it changes, so that the required
+  # "build" check is always reported.
+  pull_request:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['v*']
     paths:
       - 'VERSION'
@@ -99,9 +103,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "signtool verify failed ($LASTEXITCODE)" }
           Remove-Item $pfx
 
-      # Smoke test: the Windows file version must be the one of the VERSION file, and,
-      # started in an empty folder, the EXE finds no settings file and must end with
-      # exit code 3 (ERR) instead of crashing.
+      # Smoke test: the Windows file version and the --version option must give the
+      # version of the VERSION file, and, started in an empty folder, the EXE finds no
+      # settings file and must end with exit code 3 (ERR) instead of crashing.
       - name: Smoke test
         shell: pwsh
         env:
@@ -111,6 +115,9 @@ jobs:
           $fileVersion = (Get-Item $exe).VersionInfo.FileVersion
           Write-Host "file version: $fileVersion"
           if ($fileVersion -ne $env:VERSION) { throw "expected file version $env:VERSION, got $fileVersion" }
+          $printed = (& $exe --version | Out-String).Trim()
+          Write-Host "--version: $printed"
+          if ($printed -ne "Customer_Platform_Health_Check $env:VERSION") { throw "unexpected --version output: $printed" }
           $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\smoke" -Force
           $p = Start-Process -FilePath $exe -WorkingDirectory $dir -Wait -PassThru
           Write-Host "exit code: $($p.ExitCode)"

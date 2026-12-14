@@ -48,7 +48,10 @@ exe = EXE(
     upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=False,
+    # Console program: the command line options (--version, --check-config,
+    # --test-notification) print their result. A scheduled task that runs whether the
+    # user is logged on or not shows no window.
+    console=True,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
