@@ -1,4 +1,5 @@
 import os
+import html
 import psutil
 import psycopg2
 import requests
@@ -151,6 +152,7 @@ class Platform():
 
     def update_application_license_key(self, app_local_schema, console_license_key):
 
+        connection = None
         try:
             # Establish a connection to the PostgreSQL server
             connection = psycopg2.connect(
@@ -180,12 +182,14 @@ class Platform():
 
             connection.commit()
             cursor.close()
-            connection.close()
         except Exception as e:
             logging.error(f"update_application_license_key() :- some exception has occured while updating application license in the CSS for the local schema named {app_local_schema} ! \nPlease resolve them or contact developers")
             print(f'update_application_license_key() :- some exception has occured while updating application license in the CSS for the local schema named {app_local_schema} ! \n Please resolve them or contact developers')
             logging.error(e)
             print(e)
+        finally:
+            if connection is not None:
+                connection.close()
 
     def check_postgres_status(self):
         try:
@@ -222,8 +226,9 @@ class Platform():
         # Get the current date
         current_date = datetime.now().date()
 
-        # Parse the given date string
-        given_date = datetime.strptime(date_string, "%Y-%m-%d").date()
+        # Parse the given date string. Only the "YYYY-MM-DD" part is used, so that
+        # a timestamp such as "2026-12-31T00:00:00Z" is accepted too.
+        given_date = datetime.strptime(date_string[:10], "%Y-%m-%d").date()
 
         # Calculate the difference between the given date and the current date
         remaining_days = (given_date - current_date).days
@@ -234,6 +239,11 @@ class Platform():
         # Builds the report status from the expiration date ("YYYY-MM-DD").
         # The expiration date and the remaining days are always shown, so that the
         # report and the log give the same information.
+        if not date_string:
+            status = 'WARN - Expiration date of the license key is unknown'
+            logging.info(f'{caller}() :- {status}')
+            return status
+        date_string = str(date_string)[:10]
         remaining_days = self.calculate_remaining_days(date_string)
         if remaining_days <= 0:
             status = f'KO - License key has expired on {date_string}'
@@ -245,6 +255,7 @@ class Platform():
         return status
 
     def check_the_license_key_in_css(self, app_local_schema):
+        connection = None
         try:
             # Establish a connection to the PostgreSQL server
             connection = psycopg2.connect(
@@ -264,9 +275,7 @@ class Platform():
             cursor.execute(f"select * from {app_local_schema}.sys_licenses")
             # Fetch the result
             result = cursor.fetchone()
-            # Close the cursor and connection
             cursor.close()
-            connection.close()
 
             if result is None or not result[1]:
                 logging.info("check_the_license_key_in_css() :- KO - at the date of the check the license key is not set.")
@@ -287,6 +296,9 @@ class Platform():
             # print("ERR some error occurred that prevented to get the status -> ",e)
             # print("PostgreSQL connection failed:", e)
             return 'ERR'
+        finally:
+            if connection is not None:
+                connection.close()
 
     def check_the_license_key_in_console(self):
 
@@ -301,17 +313,17 @@ class Platform():
             if rsp.status_code == 200:
                 license_key_details = json.loads(rsp.text) 
 
-            if license_key_details["license"] is None:
+            if not license_key_details["license"]:
                 logging.info('check_the_license_key_in_console() :- KO - at the date of the check the license key is not set.')
                 # print('KO at the date of the check the license key has expired or is not set.')
                 return 'KO - License key is not set'
-            elif len(license_key_details["license"]) > 0:
+            else:
                 # logging.info("check_the_license_key_in_console() :- License Key:" + str(license_key_details["license"]))
                 # print("License Key:", license_key_details["license"])
                 # logging.info("check_the_license_key_in_console() :- Expiry Date:" + str(license_key_details["expirationDate"]))
                 # print("Expiry Date:", license_key_details["expirationDate"])
 
-                return self.license_expiry_status('check_the_license_key_in_console', license_key_details["expirationDate"])
+                return self.license_expiry_status('check_the_license_key_in_console', license_key_details.get("expirationDate"))
         except Exception as e:
             logging.error("check_the_license_key_in_console() :- ERR - some error occurred that prevented to get the status -> "+str(e))
             if str(e) == "cannot access local variable 'license_key_details' where it is not associated with a value":
@@ -485,21 +497,26 @@ class Platform():
         table_html += f"<p> <b>Generated on:</b> {current_date_time} <b>Customer_Platform_Health_Check.exe: </b> {exe_version} </p> <br/>" 
         table_html += f"</p> <br/>"
 
-        # License alert banner: lists every license whose status is not OK
-        # (about to expire, expired, not set or unreadable).
+        # License alert banner: lists every license that is about to expire, has expired,
+        # is not set or has no readable expiration date. Other errors (database down,
+        # local schema not found...) stay in the tables only.
+        def is_license_alert(status):
+            status = str(status)
+            return status.startswith(("WARN", "KO")) and "license" in status.lower()
+
         license_col = data_general_status[0].index("License Key in Console")
         license_alerts = []
         for row in data_general_status[1:]:
-            if not str(row[license_col]).startswith("OK"):
+            if is_license_alert(row[license_col]):
                 license_alerts.append(f"Console: {row[license_col]}")
         for row in data[1:]:
-            if not str(row[1]).startswith(("OK", "N/A")):
+            if is_license_alert(row[1]):
                 license_alerts.append(f"{row[0]}: {row[1]}")
         if license_alerts:
             table_html += "<div style='border:2px solid #E67E00; background-color:#FFF3E0; padding:8px; margin-bottom:12px;'>\n"
             table_html += f"<p style='margin:0; color:#E67E00; font-weight:bold;'>LICENSE ALERT ({len(license_alerts)})</p>\n<ul style='margin:4px 0 0 0;'>\n"
             for alert in license_alerts:
-                table_html += f"  <li>{alert}</li>\n"
+                table_html += f"  <li>{html.escape(alert)}</li>\n"
             table_html += "</ul>\n</div>\n"
 
         table_html += f"<table style='border:1px solid black; border-collapse: collapse;'>\n"  # Adding 'border' attribute to add borders
@@ -508,12 +525,14 @@ class Platform():
         header_row = data_general_status[0]
         table_html += "  <tr>\n"
         for header in header_row:
+            header = html.escape(str(header))
             table_html += f"    <th style='border:1px solid black; border-collapse: collapse;'>&nbsp&nbsp{header}&nbsp&nbsp</th>\n"
         table_html += "  </tr>\n"      
       
         # Create table rows
         for row in data_general_status[1:]:
             table_html += "  <tr>\n"
+            row = [html.escape(str(value)) for value in row]
             for i in range(len(row)):
                 if row[i].startswith("WARN"):
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#E67E00; font-weight:bold;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
@@ -534,12 +553,14 @@ class Platform():
         header_row = data[0]
         table_html += "  <tr>\n"
         for header in header_row:
+            header = html.escape(str(header))
             table_html += f"    <th style='border:1px solid black; border-collapse: collapse;'>&nbsp&nbsp{header}&nbsp&nbsp</th>\n"
         table_html += "  </tr>\n"
         
         # Create table rows
         for row in data[1:]:
             table_html += "  <tr>\n"
+            row = [html.escape(str(value)) for value in row]
             for i in range(len(row)):
                 if i == 0:
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse;'> {row[i]}</td>\n"
