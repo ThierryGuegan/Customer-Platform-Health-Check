@@ -6,11 +6,23 @@ import requests
 import json
 import re
 import logging
+import smtplib
 import socket
 import sys
 
 from datetime import datetime, timedelta
+from email.message import EmailMessage
 from requests.auth import HTTPBasicAuth
+
+try:
+    # Windows Credential Manager (optional): secrets can be stored there instead of the settings file.
+    import keyring
+except ImportError:
+    keyring = None
+
+APP_NAME = "Customer_Platform_Health_Check"
+SETTINGS_FILE_NAME = "Customer_Platform_Health_Check_Settings.json"
+NOTIFICATION_STATE_FILE_NAME = "Customer_Platform_Health_Check_notification_state.json"
 
 # Timeout of every HTTP call, in seconds: (connection, read).
 # Without it, a console or dashboard that does not answer blocks the health check forever.
@@ -26,6 +38,177 @@ EXIT_ERR = 3    # at least one check could not be run (ERR), or the report could
 # local schema: the application has been declared but never analyzed. This is not a problem.
 NOT_ANALYZED = "NOT_ANALYZED"
 STATUS_NOT_ANALYZED = "OK - Application declared but no analysis run"
+
+EXIT_LABELS = {EXIT_OK: "OK", EXIT_WARN: "WARN", EXIT_KO: "KO", EXIT_ERR: "ERR"}
+
+def app_directory():
+    # Folder of the EXE (or of this script when it is run with Python).
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+def resource_directory():
+    # Folder of the files bundled in the EXE by PyInstaller (VERSION).
+    return getattr(sys, "_MEIPASS", app_directory())
+
+def read_version():
+    # The version is kept in the VERSION file only; the build bundles it in the EXE.
+    try:
+        with open(os.path.join(resource_directory(), "VERSION"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return "unknown"
+
+def find_settings_file():
+    # The settings file is looked for next to the EXE first, then in the current folder
+    # (where versions up to 1.0.0.7 looked for it).
+    candidates = []
+    for folder in (app_directory(), os.getcwd()):
+        path = os.path.join(folder, SETTINGS_FILE_NAME)
+        if path not in candidates:
+            candidates.append(path)
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    raise FileNotFoundError(f"{SETTINGS_FILE_NAME} not found in: " + ", ".join(candidates))
+
+def get_secret(name, settings_value):
+    # Returns a secret from, in this order: the environment variable CPHC_<NAME>,
+    # the Windows Credential Manager (service "Customer_Platform_Health_Check", user <name>),
+    # then the value of the settings file.
+    value = os.environ.get(f"CPHC_{name.upper()}")
+    if value:
+        return value
+    if keyring is not None:
+        try:
+            value = keyring.get_password(APP_NAME, name)
+        except Exception as e:
+            logging.warning(f"get_secret() :- the Credential Manager could not be read for {name}: {e}")
+            value = None
+        if value:
+            return value
+    return settings_value
+
+def quote_schema(name):
+    # Quotes a schema name for SQL. A simple name (letters, digits, _ and $) is lowercased
+    # first, as PostgreSQL does for an unquoted name, so the same schema is found as before;
+    # any other name is quoted as it is, which also prevents SQL injection.
+    name = str(name)
+    if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_$]*', name):
+        name = name.lower()
+    return '"' + name.replace('"', '""') + '"'
+
+def problem_items(general_rows, app_rows):
+    # Lists the checks that are not OK, as "Check: status" lines.
+    problems = []
+    headers = general_rows[0]
+    for row in general_rows[1:]:
+        for header, status in zip(headers, row):
+            if status_exit_code(status) != EXIT_OK:
+                problems.append(f"{header}: {status}")
+    for row in app_rows[1:]:
+        if status_exit_code(row[1]) != EXIT_OK:
+            problems.append(f"{row[0]}: {row[1]}")
+    return problems
+
+def should_notify(previous_state, exit_code, now, repeat_hours):
+    # A notification is sent when the overall status changes (including back to OK after
+    # an alert), and again every repeat_hours while the same problem lasts.
+    previous_code = (previous_state or {}).get("exit_code")
+    if exit_code == EXIT_OK:
+        return previous_code not in (None, EXIT_OK)
+    if previous_code != exit_code:
+        return True
+    last_sent = (previous_state or {}).get("last_sent")
+    if not last_sent:
+        return True
+    return now - datetime.fromisoformat(last_sent) >= timedelta(hours=float(repeat_hours))
+
+def notification_message(host_name, exit_code, problems, report_path, version):
+    label = EXIT_LABELS[exit_code]
+    subject = f"[{label}] Customer Platform Health Check - {host_name}"
+    lines = [f"Host: {host_name}", f"Overall status: {label} (exit code {exit_code})"]
+    if problems:
+        lines.append("")
+        lines.append("Checks that are not OK:")
+        lines.extend(f"- {problem}" for problem in problems)
+    else:
+        lines.append("")
+        lines.append("Every check is OK again.")
+    lines.append("")
+    lines.append(f"Report: {report_path}")
+    lines.append(f"Customer_Platform_Health_Check.exe version {version}")
+    return subject, "\n".join(lines)
+
+def send_email(email_settings, subject, body):
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = email_settings["from"]
+    message["To"] = ", ".join(email_settings["to"])
+    message.set_content(body)
+    host = email_settings["smtp_host"]
+    security = email_settings.get("security", "starttls")
+    port = int(email_settings.get("smtp_port") or (465 if security == "ssl" else 587))
+    smtp_class = smtplib.SMTP_SSL if security == "ssl" else smtplib.SMTP
+    with smtp_class(host, port, timeout=30) as smtp:
+        if security == "starttls":
+            smtp.starttls()
+        password = get_secret("smtp_password", email_settings.get("password"))
+        if email_settings.get("user"):
+            smtp.login(email_settings["user"], password)
+        smtp.send_message(message)
+
+def send_webhook(url, subject, body):
+    # Teams or Slack incoming webhook: a JSON message with a "text" field.
+    response = requests.post(url, json={"text": f"{subject}\n\n{body}"}, timeout=HTTP_TIMEOUT)
+    response.raise_for_status()
+
+def notify(notification_settings, state_path, host_name, exit_code, problems, report_path, version, now=None):
+    # Sends the e-mail and/or webhook notification when should_notify() says so, and keeps
+    # the last notified status in state_path. Returns the list of channels that were used.
+    settings = notification_settings or {}
+    if not settings.get("enabled"):
+        return []
+    now = now or datetime.now()
+    levels = settings.get("levels") or ["WARN", "KO", "ERR"]
+    # A level that is not in "levels" is handled like OK: it neither alerts nor repeats.
+    effective_code = exit_code if EXIT_LABELS[exit_code] in levels else EXIT_OK
+
+    previous_state = {}
+    if os.path.isfile(state_path):
+        try:
+            with open(state_path, encoding="utf-8") as f:
+                previous_state = json.load(f)
+        except (OSError, ValueError) as e:
+            logging.warning(f"notify() :- the notification state could not be read: {e}")
+
+    state = {"exit_code": effective_code, "last_sent": previous_state.get("last_sent")}
+    if previous_state.get("exit_code") != effective_code:
+        state["last_sent"] = None
+    sent = []
+    if should_notify(previous_state, effective_code, now, settings.get("repeat_hours", 24)):
+        subject, body = notification_message(host_name, exit_code, problems, report_path, version)
+        email_settings = settings.get("email") or {}
+        if email_settings.get("smtp_host") and email_settings.get("to"):
+            try:
+                send_email(email_settings, subject, body)
+                sent.append("email")
+            except Exception as e:
+                logging.error(f"notify() :- the e-mail could not be sent: {e}")
+        webhook_url = get_secret("webhook_url", settings.get("webhook_url"))
+        if webhook_url:
+            try:
+                send_webhook(webhook_url, subject, body)
+                sent.append("webhook")
+            except Exception as e:
+                logging.error(f"notify() :- the webhook could not be called: {e}")
+        if sent:
+            state["last_sent"] = now.isoformat()
+            logging.info(f"notify() :- {EXIT_LABELS[exit_code]} notification sent by {', '.join(sent)}.")
+
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    return sent
 
 def status_exit_code(status):
     # Maps one status of the report to an exit code. "N/A" (check not applicable) counts as OK.
@@ -115,6 +298,25 @@ class Platform():
         # "read": only reads the imaging settings of the console (default).
         # "validate": also sends them back to the console (PUT) to have them validated.
         self.imaging_check_mode = imaging_check_mode if imaging_check_mode in ("read", "validate") else "read"
+        # Answers of the console that are used by several checks, fetched once per run.
+        self._console_license_result = None
+        self._console_is_2x = None
+
+    def console_license_response(self):
+        # GET api/settings/license, done once per run: the license key is used both to
+        # check the console license and (optionally) to update the CSS.
+        if self._console_license_result is None:
+            url = f"{self.console_restURL}api/settings/license"
+            auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
+            headers = {"X-API-KEY": self.console_api_key}
+            try:
+                self._console_license_result = ("response", requests.request("get", url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT))
+            except Exception as e:
+                self._console_license_result = ("error", e)
+        kind, value = self._console_license_result
+        if kind == "error":
+            raise value
+        return value
 
     #this function updates the CSS port number inside Customer_Platform_Health_Check_Settings.json file.
     def update_css_details(self, json_file, host_name):
@@ -193,14 +395,8 @@ class Platform():
             print(e)
 
     def get_the_license_from_the_console(self):
-        method = "get"
-        url=f"{self.console_restURL}api/settings/license"
-        auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
-        headers = {"X-API-KEY": self.console_api_key}
-
         try:
-            #fetching the Application list and details.
-            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
+            rsp = self.console_license_response()
             # print(rsp.status_code)
             if rsp.status_code == 200:
                 data = json.loads(rsp.text) 
@@ -268,14 +464,14 @@ class Platform():
             # if '-' in application_name:
             #     application_name = application_name.replace('-','_')
             # Execute a simple query to fetch the license key from css
-            cursor.execute(f"select * from {app_local_schema}.sys_licenses")
+            cursor.execute(f"select * from {quote_schema(app_local_schema)}.sys_licenses")
             # Fetch the result
             result = cursor.fetchone()
             if result is None:
-                query = f"INSERT INTO {app_local_schema}.sys_licenses (license_code, license_id) VALUES(%s, 0)"
+                query = f"INSERT INTO {quote_schema(app_local_schema)}.sys_licenses (license_code, license_id) VALUES(%s, 0)"
                 cursor.execute(query, (console_license_key,))
             else:                    
-                query = f"UPDATE {app_local_schema}.sys_licenses SET license_code=%s WHERE license_code IS DISTINCT FROM %s"
+                query = f"UPDATE {quote_schema(app_local_schema)}.sys_licenses SET license_code=%s WHERE license_code IS DISTINCT FROM %s"
                 cursor.execute(query, (console_license_key, console_license_key))
 
             connection.commit()
@@ -392,7 +588,7 @@ class Platform():
             # if '-' in application_name:
             #     application_name = application_name.replace('-','_')
             # Execute a simple query to fetch the license key from css
-            cursor.execute(f"select * from {app_local_schema}.sys_licenses")
+            cursor.execute(f"select * from {quote_schema(app_local_schema)}.sys_licenses")
             # Fetch the result
             result = cursor.fetchone()
             cursor.close()
@@ -420,13 +616,8 @@ class Platform():
 
     def check_the_license_key_in_console(self):
 
-        method = "get"
-        url=f"{self.console_restURL}api/settings/license"
-        auth = HTTPBasicAuth(self.console_user, self.console_password)
-        headers = {"X-API-KEY": self.console_api_key}
-
         try:
-            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
+            rsp = self.console_license_response()
             if rsp.status_code != 200:
                 # The console answers but gives no license: its initial configuration is not done.
                 status = f"KO - Imaging Console Initial configuration is not done (HTTP status {rsp.status_code})"
@@ -492,6 +683,12 @@ class Platform():
 
 
     def is_aip_console_version_2x(self):
+        # Asked once per run: the HDED and imaging checks both need it.
+        if self._console_is_2x is None:
+            self._console_is_2x = self._read_console_is_2x()
+        return self._console_is_2x
+
+    def _read_console_is_2x(self):
 
         method = "get"
         url=f"{self.console_restURL}api/"
@@ -511,7 +708,7 @@ class Platform():
                 if match:
                     major_version = int(match.group(1))
                     return major_version == 2
-                return False
+            return False
 
         except Exception as e:
             logging.error("check_aip_console_version() :- ERR - some error occurred while checking aip console version -> "+str(e))
@@ -617,9 +814,16 @@ class Platform():
         else:
             return "N/A for AIP Console Version-1.X"
         
-    def create_html_table(self, data, data_general_status, host_name, current_date_time, exe_version):
+    def create_html_table(self, data, data_general_status, host_name, current_date_time, exe_version, exit_code=None):
         
-        table_html = f"<p> <b>Hostname:</b> {host_name} </p>" 
+        table_html = ""
+        if exit_code is not None:
+            # Overall status first, so that the result is seen without reading the tables.
+            label = EXIT_LABELS[exit_code]
+            color = {"OK": "#1B7F3B", "WARN": "#E67E00"}.get(label, "red")
+            table_html += (f"<p style='font-size:1.3em;'><b>Overall status:</b> "
+                           f"<span style='color:{color}; font-weight:bold;'>{label}</span> (exit code {exit_code})</p>")
+        table_html += f"<p> <b>Hostname:</b> {html.escape(str(host_name))} </p>" 
         table_html += f"<p> <b>CSS Host:</b> {self.css_host} <b>Database:</b> {self.css_database} <b>Port:</b> {self.css_port} </p>" 
         table_html += f"<p> <b>Console rest URL:</b> {self.console_restURL} <b>Dashboard URL:</b> {self.dashboard_url} </p>" 
                 
@@ -708,114 +912,120 @@ class Platform():
         return table_html
 
 
-if __name__ == "__main__":
+def run_checks(platform_obj):
+    # Runs every check and returns the two tables of the report:
+    # the general status table and the application table (each with its header row).
+    table_data_general_status = [["CSS Status", "DiskSpace in attached disk drives", "License Key in Console", "Engineering/Health Dashboard", "Imaging settings in Console"]]
+    table_data = [["Application Name", "License Key in CSS"]]
 
+    logging.info('checking platform health.....')
+    DiskSpace_status = platform_obj.check_diskspace()
+    CSS_Status = platform_obj.check_postgres_status()
+    Console_LK_status = platform_obj.check_the_license_key_in_console()
+    HDED_status = platform_obj.check_HDED()
+    Imaging_is_loaded = platform_obj.check_imaging_loaded()
+
+    logging.info('-----------------------------------------------------------------------------------------')
+
+    applications = platform_obj.get_applications_from_console()
+    console_license_key = platform_obj.get_the_license_from_the_console()
+
+    if applications:
+        for application, app_guid in sorted(applications.items(), key=lambda x: x[0].lower()):
+            app_local_schema = platform_obj.get_local_schema(app_guid)
+            if app_local_schema == NOT_ANALYZED:
+                logging.info(f'{application} :- {STATUS_NOT_ANALYZED}')
+                table_data.append([application, STATUS_NOT_ANALYZED])
+            elif app_local_schema is not None:
+                logging.info(f'checking platform health for {application}.....')
+                logging.info(f'checking app_local_schema {app_local_schema}.....')
+
+                # Only when enabled in the settings, and only a real key: if the console call failed (None)
+                # or returned no key (0 / ""), the key already stored in the CSS must be kept.
+                if platform_obj.sync_css_license_keys and console_license_key:
+                    platform_obj.update_application_license_key(app_local_schema, console_license_key)
+
+                CSS_LK_status = platform_obj.check_the_license_key_in_css(app_local_schema)
+                table_data.append([application, CSS_LK_status])
+            else:
+                logging.info(f'Not able to get app_local_schema [{app_local_schema}] for application [{application}] / app_guid [{app_guid}].....')
+                table_data.append([application, 'KO - Not able to get local schema'])
+
+            logging.info('-----------------------------------------------------------------------------------------')
+    else:
+        table_data.append(['N/A', 'N/A'])
+
+    logging.info('-----------------------------------------------------------------------------------------')
+
+    table_data_general_status.append([CSS_Status, DiskSpace_status, Console_LK_status, HDED_status, Imaging_is_loaded])
+    return table_data_general_status, table_data
+
+
+def main():
+    # Runs the health check and returns its exit code (0 = OK, 1 = WARN, 2 = KO, 3 = ERR).
     exit_code = EXIT_ERR
     try:
-        current_directory = os.getcwd()
-        with open(current_directory + '\\Customer_Platform_Health_Check_Settings.json') as f:
+        settings_path = find_settings_file()
+        with open(settings_path) as f:
             # returns JSON object as a dictionary
             data = json.load(f)
 
+        # Write logs to a file. Create output filename based on the file name and timestamp.
+        # Logging is set up first, so that every later message (secrets, checks) goes to this file.
+        html_file_path = data['html_file_path']
+        current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
+        log_path = os.path.join(html_file_path, f'Customer_Platform_Health_Check_{current_time}.log')
+        logging.basicConfig(filename=log_path, level=logging.INFO, format="%(asctime)s %(message)s", filemode='w', force=True)
+
         css_database = data['css']['database']
         css_user = data['css']['user']
-        css_password = data['css']['password']
+        css_password = get_secret('css_password', data['css']['password'])
         css_host = data['css']['host']
         css_port = data['css']['port']
         console_restURL = data['console']['restURL']
         console_user = data['console']['standalone_version']['user']
-        console_password = data['console']['standalone_version']['password']
-        console_api_key = data['console']['enterprise_version']['api_key']
+        console_password = get_secret('console_password', data['console']['standalone_version']['password'])
+        console_api_key = get_secret('console_api_key', data['console']['enterprise_version']['api_key'])
         warnDays = data['warnDays']
         dashboard_url = data['dashboard_url']
-        html_file_path = data['html_file_path']
         # Optional settings (older settings files do not have them).
         sync_css_license_keys = data.get('sync_css_license_keys', False)
         imaging_check_mode = data.get('imaging_check_mode', 'read')
         retention_days = data.get('retention_days', 30)
-        exe_version = 'Version-1.0.0.7'
-
-        # Write logs to a file. Create output filename based on the file name and timestamp
-        current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
-        Customer_Platform_Health_Check_log = f'\\Customer_Platform_Health_Check_{current_time}.log' 
-
-        logging.basicConfig(filename= html_file_path + Customer_Platform_Health_Check_log, level=logging.INFO, format="%(asctime)s %(message)s", filemode='w')
-
-        # logging.info('-----------------------------------------------------------------------------------------------------------------------------------------------')
+        notification_settings = data.get('notifications', {})
+        version = read_version()
+        exe_version = f'Version-{version}'
+        logging.info(f'Customer_Platform_Health_Check {exe_version} - settings file: {settings_path}')
 
         platform_obj = Platform(css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url,
                                 sync_css_license_keys=sync_css_license_keys, imaging_check_mode=imaging_check_mode)
 
         current_date_time = datetime.now()
-
         host_name = socket.gethostname().strip().lower()
 
-        # platform_obj.update_css_details(current_directory + '\\Customer_Platform_Health_Check_Settings.json', host_name)
-        table_data_general_status = [["CSS Status", "DiskSpace in attached disk drives", "License Key in Console", "Engineering/Health Dashboard", "Imaging settings in Console"]]
-        table_data = [["Application Name", "License Key in CSS"]]
+        table_data_general_status, table_data = run_checks(platform_obj)
+        all_statuses = table_data_general_status[1] + [row[1] for row in table_data[1:]]
+        overall_exit_code = global_exit_code(all_statuses)
 
-        logging.info(f'checking platform health.....')
-        # Call the function to check the Disk space status        
-        DiskSpace_status = platform_obj.check_diskspace()
-        # Call the function to check the CSS status        
-        CSS_Status = platform_obj.check_postgres_status()
-        Console_LK_status = platform_obj.check_the_license_key_in_console()
-        HDED_status = platform_obj.check_HDED()
-        Imaging_is_loaded = platform_obj.check_imaging_loaded()
-
-        logging.info('-----------------------------------------------------------------------------------------')
-
-        applications = platform_obj.get_applications_from_console()
-
-        console_license_key = platform_obj.get_the_license_from_the_console()
-        
-        if applications:
-            for application, app_guid in sorted(applications.items(), key=lambda x: x[0].lower()):
-                app_local_schema = platform_obj.get_local_schema(app_guid)
-                if app_local_schema == NOT_ANALYZED:
-                    logging.info(f'{application} :- {STATUS_NOT_ANALYZED}')
-                    table_data.append([application, STATUS_NOT_ANALYZED])
-                elif app_local_schema is not None: 
-                    logging.info(f'checking platform health for {application}.....')
-                    logging.info(f'checking app_local_schema {app_local_schema}.....')
-                    
-                    # Only when enabled in the settings, and only a real key: if the console call failed (None)
-                    # or returned no key (0 / ""), the key already stored in the CSS must be kept.
-                    if platform_obj.sync_css_license_keys and console_license_key:
-                        platform_obj.update_application_license_key(app_local_schema, console_license_key)
-        
-                    CSS_LK_status = platform_obj.check_the_license_key_in_css(app_local_schema)
-        
-                    table_data.append([application, CSS_LK_status])                    
-                    
-                else: 
-                    logging.info(f'Not able to get app_local_schema [{app_local_schema}] for application [{application}] / app_guid [{app_guid}].....')
-                    table_data.append([application, 'KO - Not able to get local schema'])
-                
-                logging.info('-----------------------------------------------------------------------------------------')
-        
-        else:
-            logging.info(f'checking platform health.....')
-            table_data.append([ 'N/A', 'N/A'])
-
-
-        logging.info('-----------------------------------------------------------------------------------------')
-        
-        table_data_general_status.append([CSS_Status, DiskSpace_status, Console_LK_status, HDED_status, Imaging_is_loaded]) 
-        # Generate HTML table for applications informations 
-        html_table = platform_obj.create_html_table(table_data, table_data_general_status, host_name, current_date_time, exe_version)
+        # Generate the HTML report
+        html_table = platform_obj.create_html_table(table_data, table_data_general_status, host_name, current_date_time, exe_version, exit_code=overall_exit_code)
 
         # Write HTML to a file. Create output filename based on the host name and timestamp
         current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
-        local_html_path = html_file_path + f'\\{host_name}_{current_time}.html' 
-        with open( local_html_path, "w") as file:
+        local_html_path = os.path.join(html_file_path, f'{host_name}_{current_time}.html')
+        with open(local_html_path, "w") as file:
             file.write(html_table)
 
         print(f"report for {host_name} is created and saved at location -> {local_html_path}")
         logging.info(f"report for {host_name} is created and saved at location -> {local_html_path}")
+        exit_code = overall_exit_code
 
-        all_statuses = table_data_general_status[1] + [row[1] for row in table_data[1:]]
-        exit_code = global_exit_code(all_statuses)
+        # Notify by e-mail and/or webhook when the overall status calls for it.
+        try:
+            notify(notification_settings, os.path.join(html_file_path, NOTIFICATION_STATE_FILE_NAME), host_name,
+                   exit_code, problem_items(table_data_general_status, table_data), local_html_path, version)
+        except Exception as e:
+            logging.error(f"notify() :- the notification could not be sent: {e}")
 
         # Delete the reports and logs older than retention_days (the current ones are kept).
         try:
@@ -833,4 +1043,8 @@ if __name__ == "__main__":
 
     print(f"exit code: {exit_code}")
     logging.info(f"exit code: {exit_code} (0 = OK, 1 = WARN, 2 = KO, 3 = ERR)")
-    sys.exit(exit_code)
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

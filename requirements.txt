@@ -2,6 +2,11 @@ altgraph==0.17.5
 certifi==2026.11.20
 charset-normalizer==3.5.3
 idna==3.22
+jaraco.classes==3.4.0
+jaraco.context==6.1.2
+jaraco.functools==4.6.0
+keyring==25.7.0
+more-itertools==11.2.1
 packaging==26.4
 pefile==2024.8.26
 psutil==7.2.2

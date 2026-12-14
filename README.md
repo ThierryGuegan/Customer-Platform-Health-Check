@@ -6,10 +6,11 @@ This Customer_Platform_Health_Check.exe provides a health check utility for mana
 - **License Key Validation**: Verifies license keys in both CSS and the AIP console, shows their expiration date and raises an alert in the report when the expiration date is close.
 - **Disk Space Monitoring**: Ensures sufficient disk space for all the attached drives.
 - **Service Checks**: Monitors AIP Console version, services like HDED, and imaging status.
-- **HTML Report Generation**: Creates an HTML report summarizing health checks.
+- **HTML Report Generation**: Creates an HTML report summarizing health checks, with the overall status at the top.
+- **Notifications**: Optionally sends an e-mail and/or a Teams/Slack message when the overall status becomes `WARN`, `KO` or `ERR`, and when it is back to `OK`.
 
 ### Prerequisites
-To run Customer_Platform_Health_Check.exe we need below details. These details should be there inside Customer_Platform_Health_Check_Settings.json file.
+To run Customer_Platform_Health_Check.exe we need below details. These details should be there inside Customer_Platform_Health_Check_Settings.json file, placed in the same folder as the EXE.
 
 
 Example JSON Structure
@@ -35,27 +36,78 @@ Example JSON Structure
   "html_file_path": "HTML FILE PATH",
   "retention_days": 30,
   "sync_css_license_keys": false,
-  "imaging_check_mode": "read"
+  "imaging_check_mode": "read",
+  "notifications": {
+    "enabled": false,
+    "levels": ["WARN", "KO", "ERR"],
+    "repeat_hours": 24,
+    "email": {
+      "smtp_host": "smtp.example.com",
+      "smtp_port": 587,
+      "security": "starttls",
+      "user": "",
+      "password": "",
+      "from": "health-check@example.com",
+      "to": ["ops@example.com"]
+    },
+    "webhook_url": ""
+  }
 }
 ```
 Update the Customer_Platform_Health_Check_Settings.json file with the appropriate database, console, and user configurations.
 
 `warnDays` is the license alert threshold: a license that expires in fewer than `warnDays` days is reported as `WARN`. The default is 30 days, suited to licenses renewed every year. The settings file is not overwritten when the EXE is updated, so change this value on each monitored machine.
 
-The last three settings are optional: a settings file without them uses the default values below.
+The last four settings are optional: a settings file without them uses the default values below.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `retention_days` | `30` | HTML reports and log files older than this number of days are deleted from `html_file_path` at the end of each run. Only files written by the health check are deleted (`<hostname>_<date>_<time>.html` and `Customer_Platform_Health_Check_<date>_<time>.log`). `0` keeps every file. |
 | `sync_css_license_keys` | `false` | `true`: before checking an application, its license key in the CSS is replaced by the license key of the console (previous behavior). `false`: the health check only reads the CSS, so the "License Key in CSS" column shows the key really stored for each application. |
 | `imaging_check_mode` | `"read"` | `"read"`: the imaging settings of the console are only read and must not be empty. `"validate"`: they are also sent back to the console (`PUT`), which validates them (previous behavior). |
+| `notifications` | disabled | E-mail and webhook notifications, see [Notifications](#notifications). |
+
+### Passwords and API keys
+The CSS password, the console password and API key, the SMTP password and the webhook URL can be kept out of the settings file. For each of them, the health check uses the first value it finds:
+
+1. The environment variable `CPHC_<NAME>`, for example `CPHC_CSS_PASSWORD`.
+2. The Windows Credential Manager: a generic credential whose address is `<name>@Customer_Platform_Health_Check` and whose user name is `<name>`.
+3. The value in the settings file.
+
+| Name | Environment variable | Settings file entry |
+|---|---|---|
+| `css_password` | `CPHC_CSS_PASSWORD` | `css.password` |
+| `console_password` | `CPHC_CONSOLE_PASSWORD` | `console.standalone_version.password` |
+| `console_api_key` | `CPHC_CONSOLE_API_KEY` | `console.enterprise_version.api_key` |
+| `smtp_password` | `CPHC_SMTP_PASSWORD` | `notifications.email.password` |
+| `webhook_url` | `CPHC_WEBHOOK_URL` | `notifications.webhook_url` |
+
+To store a password in the Credential Manager, open a command prompt **as the Windows account that runs the scheduled task** (the Credential Manager is per account) and run, for example:
+```
+cmdkey /generic:css_password@Customer_Platform_Health_Check /user:css_password /pass
+```
+`cmdkey` asks for the password. Do the same for each secret (one credential per name), then leave the values empty in the settings file. `cmdkey /list` shows the credentials that are stored.
+
+### Notifications
+When `notifications.enabled` is `true`, the health check sends a message at the end of a run:
+
+- when the overall status becomes one of `levels` (by default `WARN`, `KO` or `ERR`), or changes from one of them to another;
+- again every `repeat_hours` hours (24 by default) while the same status lasts;
+- once when the status is back to `OK`.
+
+A status that is not in `levels` is handled like `OK`: with `"levels": ["KO"]`, a `WARN` sends nothing. The message gives the host, the overall status, every check that is not `OK` and the path of the report. The last notified status is kept in `Customer_Platform_Health_Check_notification_state.json`, in `html_file_path`. If a message cannot be sent, the error is written in the log, the exit code is not changed, and the message is tried again at the next run.
+
+Two channels can be used, alone or together:
+
+- **E-mail** (when `smtp_host` and `to` are set): `security` is `"starttls"` (port 587 by default), `"ssl"` (port 465 by default) or `"none"`. Leave `user` empty if the SMTP server needs no login.
+- **Webhook** (when `webhook_url` is set): a Teams or Slack incoming webhook. The health check sends `{"text": "<subject and message>"}`, the format of Slack and of the Teams "Incoming Webhook" connector. A Teams *Workflows* webhook may expect another format; check it with a test message.
 
 ### How It Works
 The Customer_Platform_Health_Check.exe follows these steps to perform its operations:
 
 
 **1. Initialization:**
-The Customer_Platform_Health_Check.exe locates the Customer_Platform_Health_Check_Settings.json file in the current working directory:
+The Customer_Platform_Health_Check.exe looks for the Customer_Platform_Health_Check_Settings.json file in the folder of the EXE, then in the current working directory (where versions up to 1.0.0.7 looked for it). The path of the file used is written at the start of the log.
 
 This file contains critical configuration values, including:
 
@@ -64,9 +116,9 @@ This file contains critical configuration values, including:
 - AIP Console URL and Credentials
 - HDED Dashborad URL
 - HTML FILE PATH
-- Retention of the reports and logs, license key sync and imaging check mode (optional)
+- Retention of the reports and logs, license key sync, imaging check mode and notifications (optional)
 
-Additionally, the EXE version (Version-1.0.0.7) is hardcoded.
+The version of the EXE comes from the `VERSION` file, which is bundled in the EXE when it is built.
 
 **2. Log File Creation:**
 The script creates a log file named Customer_Platform_Health_Check_date_time.log (timestamped file) in the configured output directory to record all actions and errors.
@@ -97,10 +149,14 @@ Performs various health checks, including:
 	2. 	Host Name
 	3. 	Application Details
 - Adds a **LICENSE ALERT** banner at the top of the report when at least one license (console or application) is about to expire, has expired, is not set or has no readable expiration date. See [License Expiry Alert](#license-expiry-alert).
+- Shows the **overall status** (`OK`, `WARN`, `KO` or `ERR`, with the exit code) at the top of the report.
 - Creates an HTML file summarizing the results in a table format.
 - Saves the timestamped file in the configured output directory.
 
-**8. Cleanup:**
+**8. Notifications (optional):**
+Sends an e-mail and/or a webhook message when needed, see [Notifications](#notifications).
+
+**9. Cleanup:**
 Deletes the reports and log files older than `retention_days` from the configured output directory. 
 
 
@@ -153,7 +209,15 @@ Rules:
 
 - **cleanup_old_outputs(folder, host_name, retention_days)**:- Deletes the reports and logs written by the health check that are older than `retention_days`.
 
-- **create_html_table(data, data_general_status, host_name, current_date_time, exe_version)**:- Generates the HTML report: the license alert banner, then the general status table and the application table. Values are HTML-escaped.
+- **create_html_table(data, data_general_status, host_name, current_date_time, exe_version, exit_code)**:- Generates the HTML report: the overall status, the license alert banner, then the general status table and the application table. Values are HTML-escaped.
+
+- **run_checks(platform_obj)**:- Runs every check and returns the two tables of the report.
+
+- **notify(...)**:- Sends the e-mail and/or webhook notification when the overall status calls for it.
+
+- **get_secret(name, settings_value)**:- Reads a password or key from the environment, the Credential Manager or the settings file.
+
+- **main()**:- Runs the whole health check and returns its exit code.
 
 ### Logs
 The script logs details of its execution inside a `Customer_Platform_Health_Check_<date>_<time>.log` file in the configured output directory. Logs older than `retention_days` are deleted.
@@ -163,23 +227,32 @@ The script logs details of its execution inside a `Customer_Platform_Health_Chec
 - The script provides meaningful messages for configuration or runtime issues.
 
 ## Build the executable 
-The EXE is built automatically on Windows by the GitHub Actions workflow [`.github/workflows/build-exe.yml`](.github/workflows/build-exe.yml), with Python 3.12 and PyInstaller (`Customer_Platform_Health_Check.spec`).
+The EXE is built automatically on Windows by the GitHub Actions workflow [`.github/workflows/build-exe.yml`](.github/workflows/build-exe.yml), with Python 3.13 and PyInstaller (`Customer_Platform_Health_Check.spec`).
 
-- **Every push** that changes the script, the tests, the `.spec` file, the version file or the requirements runs the tests (`tests/`, with pytest) and builds the EXE. Download it from the **Actions** tab: open the run, then **Artifacts > Customer_Platform_Health_Check** (kept 90 days by default).
-- **A tag** such as `v1.0.0.8` also creates a GitHub **release** with the EXE attached.
+- **Every push** that changes the script, the tests, the `VERSION` file, the `.spec` file, the version template or the requirements runs the tests (`tests/`, with pytest) and builds the EXE. Download it from the **Actions** tab: open the run, then **Artifacts > Customer_Platform_Health_Check** (kept 90 days by default).
 - The workflow can also be started by hand: **Actions > Build EXE > Run workflow**.
 
-Before building, the workflow checks that `exe_version` in the script and `FileVersion` in `Customer_Platform_Health_Check_version_info.txt` are the same. On a tag, it also checks that the tag is `v` followed by that version (for example `v1.0.0.7` for `Version-1.0.0.7`): a tag put on a commit with another version fails the build and no release is created. After building, it starts the EXE in an empty folder and checks that it ends with exit code `3` (settings file missing).
+The version is written only in the `VERSION` file (four numbers, for example `1.0.0.8`). The `.spec` file writes it into the Windows version resource of the EXE (from the template `Customer_Platform_Health_Check_version_info.txt`) and bundles the `VERSION` file, from which the script reads it. After building, the workflow checks that the file version of the EXE is the one of `VERSION`, and that the EXE, started in an empty folder, ends with exit code `3` (settings file missing).
 
+### Release a new version
+1. Change the `VERSION` file in a pull request and merge it into `main`.
+2. Run **Actions > Release > Run workflow** on `main`.
+
+The **Release** workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) checks that this version has no release or tag yet, builds the EXE from the latest commit of `main`, then creates the tag `v<VERSION>` on that exact commit and the GitHub release with the EXE attached. No tag has to be created by hand.
+
+Pushing a tag by hand still works: a tag `v<VERSION>` creates the release, and the build fails if the tag does not match the `VERSION` file of its commit.
+
+### Code signing (optional)
+When the repository has the secrets `SIGNING_CERT_BASE64` (the `.pfx` code signing certificate, encoded in base64) and `SIGNING_CERT_PASSWORD`, the workflow signs the EXE with `signtool` and checks the signature. A signed EXE is less often blocked by antivirus software and Windows SmartScreen. The timestamp server is `http://timestamp.digicert.com`, or the repository variable `SIGNING_TIMESTAMP_URL` when it is set. Without these secrets, the EXE is built unsigned.
+
+To encode the certificate: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx")) | Set-Clipboard` in PowerShell, then paste it in **Settings > Secrets and variables > Actions > New repository secret**.
+
+### Dependencies and tests
 Dependencies are pinned in `requirements.txt` (`requirements-dev.txt` adds pytest). Dependabot (`.github/dependabot.yml`) opens a pull request every month to update them and the GitHub Actions; the workflow runs on it.
 
 To run the tests locally: `pip install -r requirements-dev.txt` then `python -m pytest tests`.
 
-To release a new version:
-1. Update `exe_version` in `Customer_Platform_Health_Check.py` and the four version fields in `Customer_Platform_Health_Check_version_info.txt`.
-2. Merge into `main`, then create the tag on the merge commit of that version and push it: `git fetch origin && git tag v1.0.0.8 origin/main && git push origin v1.0.0.8`.
-
-To build it by hand on a Windows machine with Python 3.12:
+To build it by hand on a Windows machine with Python 3.13:
 ```
 pip install -r requirements.txt
 pyinstaller Customer_Platform_Health_Check.spec --noconfirm --clean
@@ -192,10 +265,26 @@ The EXE is not stored in the repository. Download it from the [Releases](../../r
 Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler using Customer_Platform_Health_Check.xml file.
 
 Task Scheduler expects this file in UTF-16. Git stores it in UTF-8 (so that its changes are readable on GitHub) and writes it back in UTF-16 when the repository is cloned or downloaded with **Code > Download ZIP**. Do not use the **Raw** button of GitHub to download it: that gives the UTF-8 version, which Task Scheduler may refuse.
-How to fill Customer_Platform_Health_Check.xml file ? 
+
+#### Install the scheduled task
+1. Create the folder `C:\CAST\Customer_Platform_Health_Check` and copy into it `Customer_Platform_Health_Check.exe` and `Customer_Platform_Health_Check_Settings.json` (filled in as described in [Prerequisites](#prerequisites)). Create the `html_file_path` folder if needed.
+2. Run the EXE once by hand and check the report and the log in `html_file_path`.
+3. Open **Task Scheduler** (`taskschd.msc`), select **Task Scheduler Library**, then **Action > Import Task...** and choose `Customer_Platform_Health_Check.xml`.
+4. In the window that opens, adjust:
+   - **General > Change User or Group...**: the Windows account that runs the check. It needs read access to the EXE folder, write access to `html_file_path` and, if passwords are kept in the Credential Manager, it must be the account that stored them. Keep **Run whether user is logged on or not**.
+   - **Actions > Edit**: the path of the EXE if it is not `C:\CAST\Customer_Platform_Health_Check\Customer_Platform_Health_Check.exe`. **Start in** can stay empty: the settings file is read from the folder of the EXE.
+   - **Triggers > Edit**: the schedule. The file runs the check every hour, every day.
+5. Click **OK** and enter the password of the account.
+
+To install it from a command prompt run as administrator instead (the task is then created with the account given here):
+```
+schtasks /Create /TN "\CAST\Customer_Platform_Health_Check" /XML Customer_Platform_Health_Check.xml /RU <DOMAIN\account> /RP
+```
+
+After a run, the **Last Run Result** column shows the [exit code](#exit-codes) (`0x0` = OK, `0x1` = WARN, `0x2` = KO, `0x3` = ERR).
 
 ### Example HTML report
-Example of a report generated with version 1.0.0.5 on 2026-12-14, with `warnDays` set to 30 and licenses that expire on 2026-12-31: the console license and two applications are in `WARN`, so they are also listed in the **LICENSE ALERT** banner, and `test` has been declared but not analyzed yet.
+Example of a report generated on 2026-12-14, with `warnDays` set to 30 and licenses that expire on 2026-12-31: the console license and two applications are in `WARN`, so the overall status is `WARN` and they are also listed in the **LICENSE ALERT** banner; `test` has been declared but not analyzed yet.
 
 ![Example HTML report](images/example_report.png)
 
