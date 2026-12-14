@@ -6,10 +6,10 @@ import requests
 import json
 import re
 import logging
-import subprocess
+import socket
 import sys
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from requests.auth import HTTPBasicAuth
 
 # Timeout of every HTTP call, in seconds: (connection, read).
@@ -47,9 +47,55 @@ def global_exit_code(statuses):
             return code
     return EXIT_OK
 
+# Names of the files written by the health check, used by the retention cleanup.
+LOG_FILE_PATTERN = r'^Customer_Platform_Health_Check_(\d{8}_\d{6})\.log$'
+
+def report_file_pattern(host_name):
+    return rf'^{re.escape(host_name)}_(\d{{8}}_\d{{6}})\.html$'
+
+def cleanup_old_outputs(folder, host_name, retention_days, now=None):
+    # Deletes the HTML reports and log files written by the health check that are
+    # older than retention_days, based on the timestamp in their name. Only files
+    # whose name matches exactly what the health check writes are deleted.
+    # retention_days <= 0 disables the cleanup. Returns the list of deleted files.
+    if retention_days is None or int(retention_days) <= 0:
+        return []
+    now = now or datetime.now()
+    limit = now - timedelta(days=int(retention_days))
+    patterns = [re.compile(LOG_FILE_PATTERN, re.IGNORECASE),
+                re.compile(report_file_pattern(host_name), re.IGNORECASE)]
+    deleted = []
+    for name in os.listdir(folder):
+        for pattern in patterns:
+            match = pattern.match(name)
+            if not match:
+                continue
+            try:
+                written_on = datetime.strptime(match.group(1), "%Y%m%d_%H%M%S")
+            except ValueError:
+                break
+            if written_on < limit:
+                path = os.path.join(folder, name)
+                try:
+                    os.remove(path)
+                    deleted.append(name)
+                except OSError as e:
+                    logging.warning(f"cleanup_old_outputs() :- could not delete {path}: {e}")
+            break
+    return deleted
+
+def any_value_set(value):
+    # True when a settings object returned by the console holds at least one non-empty value.
+    if isinstance(value, dict):
+        return any(any_value_set(v) for v in value.values())
+    if isinstance(value, list):
+        return any(any_value_set(v) for v in value)
+    return value not in (None, "", False)
+
 class Platform():
 
-    def __init__(self, css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url):
+    def __init__(self, css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url,
+                 sync_css_license_keys=False, imaging_check_mode="read"):
         self.css_database = css_database
         self.css_user = css_user
         self.css_password = css_password
@@ -62,6 +108,13 @@ class Platform():
         self.console_api_key = console_api_key
         self.warnDays = int(warnDays)
         self.dashboard_url = dashboard_url
+        # When True, the license key of the console is copied into the CSS of every
+        # analyzed application before it is checked. Off by default: the health check
+        # then only reads the CSS.
+        self.sync_css_license_keys = bool(sync_css_license_keys)
+        # "read": only reads the imaging settings of the console (default).
+        # "validate": also sends them back to the console (PUT) to have them validated.
+        self.imaging_check_mode = imaging_check_mode if imaging_check_mode in ("read", "validate") else "read"
 
     #this function updates the CSS port number inside Customer_Platform_Health_Check_Settings.json file.
     def update_css_details(self, json_file, host_name):
@@ -222,8 +275,8 @@ class Platform():
                 query = f"INSERT INTO {app_local_schema}.sys_licenses (license_code, license_id) VALUES(%s, 0)"
                 cursor.execute(query, (console_license_key,))
             else:                    
-                query = f"UPDATE {app_local_schema}.sys_licenses SET license_code=%s"
-                cursor.execute(query, (console_license_key,))
+                query = f"UPDATE {app_local_schema}.sys_licenses SET license_code=%s WHERE license_code IS DISTINCT FROM %s"
+                cursor.execute(query, (console_license_key, console_license_key))
 
             connection.commit()
             cursor.close()
@@ -262,7 +315,7 @@ class Platform():
         
         except Exception as e:
             logging.info("check_postgres_status() :- KO - the database is not accepting connection).")
-            logging.error("check_postgres_status() :- PostgreSQL connection failed:", e)
+            logging.error(f"check_postgres_status() :- PostgreSQL connection failed: {e}")
             # print("KO the database is not accepting connection.")
             # print("PostgreSQL connection failed:", e)
             return "KO - the database is not accepting connection"
@@ -374,11 +427,14 @@ class Platform():
 
         try:
             rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
-            # print(rsp.status_code)
-            if rsp.status_code == 200:
-                license_key_details = json.loads(rsp.text) 
+            if rsp.status_code != 200:
+                # The console answers but gives no license: its initial configuration is not done.
+                status = f"KO - Imaging Console Initial configuration is not done (HTTP status {rsp.status_code})"
+                logging.info(f'check_the_license_key_in_console() :- {status}')
+                return status
+            license_key_details = json.loads(rsp.text)
 
-            if not license_key_details["license"]:
+            if not license_key_details.get("license"):
                 logging.info('check_the_license_key_in_console() :- KO - at the date of the check the license key is not set.')
                 # print('KO at the date of the check the license key has expired or is not set.')
                 return 'KO - License key is not set'
@@ -391,9 +447,6 @@ class Platform():
                 return self.license_expiry_status('check_the_license_key_in_console', license_key_details.get("expirationDate"))
         except Exception as e:
             logging.error("check_the_license_key_in_console() :- ERR - some error occurred that prevented to get the status -> "+str(e))
-            if str(e) == "cannot access local variable 'license_key_details' where it is not associated with a value":
-                return "KO - Imaging Console Initial configuration is not done"
-            # print("PostgreSQL connection failed:", e)
             return 'ERR'
 
     def check_diskspace(self):
@@ -466,7 +519,9 @@ class Platform():
 
     def check_HDED(self):
         try:
-            def check_HDED_status(service_name):
+            def check_HDED_status(service_name_substring):
+                # Returns (status, service name) for the first service whose name contains
+                # service_name_substring, or ('ERR', substring) when there is none.
                 for service in psutil.win_service_iter():
                     service_name = service.name()
                     if service_name_substring.lower() in service_name.lower():
@@ -479,8 +534,10 @@ class Platform():
                                 logging.error(f"check_HDED() :- KO - '{service_name}' service is not running.")
                                 return 'KO', service_name
                         except Exception as e:
-                            logging.error(f"check_HDED() :- ERR - 'hded' service was not found." +str(e))
-                            return 'ERR', 'hded'
+                            logging.error(f"check_HDED() :- ERR - '{service_name}' service could not be read: {e}")
+                            return 'ERR', service_name
+                logging.error(f"check_HDED() :- ERR - no service whose name contains '{service_name_substring}' was found.")
+                return 'ERR', service_name_substring
 
             def check_REST_Client_status(url):
                 try:
@@ -535,6 +592,13 @@ class Platform():
                 # print(rsp.status_code)
                 if rsp.status_code == 200:
                     imaging_details = json.loads(rsp.text) 
+                    if not any_value_set(imaging_details):
+                        logging.info("check_imaging_loaded() :- KO - the imaging settings are not set in the console.")
+                        return 'KO - Imaging settings are not set'
+                    if self.imaging_check_mode == "read":
+                        logging.info("check_imaging_loaded() :- OK - the imaging settings are set (read only check).")
+                        return 'OK'
+                    # "validate" mode: send the same settings back so that the console validates them.
                     rsp_2 = requests.request('PUT', url, auth=auth, json=imaging_details, headers=headers, timeout=HTTP_TIMEOUT)
                     if rsp_2.status_code == 202:
                         logging.info("check_imaging_loaded() :- OK - imaging is loaded.")
@@ -597,14 +661,14 @@ class Platform():
         # Create table rows
         for row in data_general_status[1:]:
             table_html += "  <tr>\n"
-            row = [html.escape(str(value)) for value in row]
+            row = [html.escape(str(value)).replace("\n", "<br/>") for value in row]
             for i in range(len(row)):
                 if row[i].startswith("WARN"):
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#E67E00; font-weight:bold;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
                 elif row[i].startswith("KO"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}<span style='color:black;'>{row[i][2:]}</span>\n  </td>"
+                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}</span><span style='color:black;'>{row[i][2:]}</span>\n  </td>"
                 elif row[i].startswith("ERR"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:3]}<span style='color:black;'>{row[i][3:]}</span>\n  </td>"
+                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:3]}</span><span style='color:black;'>{row[i][3:]}</span>\n  </td>"
 
                 else:
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'>{row[i]}</td>\n"
@@ -625,16 +689,16 @@ class Platform():
         # Create table rows
         for row in data[1:]:
             table_html += "  <tr>\n"
-            row = [html.escape(str(value)) for value in row]
+            row = [html.escape(str(value)).replace("\n", "<br/>") for value in row]
             for i in range(len(row)):
                 if i == 0:
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse;'> {row[i]}</td>\n"
                 elif row[i].startswith("WARN"):
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#E67E00; font-weight:bold;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
                 elif row[i].startswith("KO"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}<span style='color:black;'>{row[i][2:]}</span>\n  </td>"
+                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}</span><span style='color:black;'>{row[i][2:]}</span>\n  </td>"
                 elif row[i].startswith("ERR") or row[i].startswith("N/A"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:3]}<span style='color:black;'>{row[i][3:]}</span>\n  </td>"
+                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:3]}</span><span style='color:black;'>{row[i][3:]}</span>\n  </td>"
                 else:
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'>{row[i]}</td>\n"
 
@@ -665,9 +729,11 @@ if __name__ == "__main__":
         warnDays = data['warnDays']
         dashboard_url = data['dashboard_url']
         html_file_path = data['html_file_path']
+        # Optional settings (older settings files do not have them).
+        sync_css_license_keys = data.get('sync_css_license_keys', False)
+        imaging_check_mode = data.get('imaging_check_mode', 'read')
+        retention_days = data.get('retention_days', 30)
         exe_version = 'Version-1.0.0.6'
-
-        isExist = os.path.exists(current_directory)
 
         # Write logs to a file. Create output filename based on the file name and timestamp
         current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -677,13 +743,12 @@ if __name__ == "__main__":
 
         # logging.info('-----------------------------------------------------------------------------------------------------------------------------------------------')
 
-        platform_obj = Platform(css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url)
+        platform_obj = Platform(css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url,
+                                sync_css_license_keys=sync_css_license_keys, imaging_check_mode=imaging_check_mode)
 
         current_date_time = datetime.now()
 
-        cmd = "hostname"
-        returned_value = subprocess.check_output(cmd, shell=True)  # returns the exit code in unix
-        host_name = returned_value.decode("utf-8").strip().lower()
+        host_name = socket.gethostname().strip().lower()
 
         # platform_obj.update_css_details(current_directory + '\\Customer_Platform_Health_Check_Settings.json', host_name)
         table_data_general_status = [["CSS Status", "DiskSpace in attached disk drives", "License Key in Console", "Engineering/Health Dashboard", "Imaging settings in Console"]]
@@ -714,9 +779,9 @@ if __name__ == "__main__":
                     logging.info(f'checking platform health for {application}.....')
                     logging.info(f'checking app_local_schema {app_local_schema}.....')
                     
-                    # Only copy a real key: if the console call failed (None) or returned no key (0 / ""),
-                    # the key already stored in the CSS must be kept.
-                    if console_license_key:
+                    # Only when enabled in the settings, and only a real key: if the console call failed (None)
+                    # or returned no key (0 / ""), the key already stored in the CSS must be kept.
+                    if platform_obj.sync_css_license_keys and console_license_key:
                         platform_obj.update_application_license_key(app_local_schema, console_license_key)
         
                     CSS_LK_status = platform_obj.check_the_license_key_in_css(app_local_schema)
@@ -751,6 +816,14 @@ if __name__ == "__main__":
 
         all_statuses = table_data_general_status[1] + [row[1] for row in table_data[1:]]
         exit_code = global_exit_code(all_statuses)
+
+        # Delete the reports and logs older than retention_days (the current ones are kept).
+        try:
+            deleted = cleanup_old_outputs(html_file_path, host_name, retention_days)
+            if deleted:
+                logging.info(f"{len(deleted)} report and log file(s) older than {retention_days} days deleted.")
+        except Exception as e:
+            logging.error(f"cleanup_old_outputs() :- the old reports and logs could not be deleted: {e}")
 
     except Exception as e:
         print('some exception has occured! while executing __main__ function.\n Please resolve them or contact developers.')
