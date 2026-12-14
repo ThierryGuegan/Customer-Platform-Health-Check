@@ -22,6 +22,14 @@
   "retention_days": 30,
   "sync_css_license_keys": false,
   "imaging_check_mode": "read",
+  "disk_space": {
+    "warn_percent": 10,
+    "ko_percent": 5,
+    "min_free_gb": 0
+  },
+  "stale_analysis_days": 0,
+  "certificate_warn_days": 30,
+  "windows_services": [],
   "notifications": {
     "enabled": false,
     "levels": [

@@ -6,11 +6,15 @@ import requests
 import json
 import re
 import logging
+import argparse
 import smtplib
 import socket
+import ssl
 import sys
+import tempfile
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 from email.message import EmailMessage
 from requests.auth import HTTPBasicAuth
 
@@ -72,13 +76,13 @@ def find_settings_file():
             return path
     raise FileNotFoundError(f"{SETTINGS_FILE_NAME} not found in: " + ", ".join(candidates))
 
-def get_secret(name, settings_value):
-    # Returns a secret from, in this order: the environment variable CPHC_<NAME>,
-    # the Windows Credential Manager (service "Customer_Platform_Health_Check", user <name>),
-    # then the value of the settings file.
+def get_secret_with_source(name, settings_value):
+    # Returns (secret, where it comes from), looking in this order: the environment
+    # variable CPHC_<NAME>, the Windows Credential Manager (service
+    # "Customer_Platform_Health_Check", user <name>), then the value of the settings file.
     value = os.environ.get(f"CPHC_{name.upper()}")
     if value:
-        return value
+        return value, f"environment variable CPHC_{name.upper()}"
     if keyring is not None:
         try:
             value = keyring.get_password(APP_NAME, name)
@@ -86,8 +90,13 @@ def get_secret(name, settings_value):
             logging.warning(f"get_secret() :- the Credential Manager could not be read for {name}: {e}")
             value = None
         if value:
-            return value
-    return settings_value
+            return value, "Windows Credential Manager"
+    if settings_value:
+        return settings_value, "settings file"
+    return settings_value, "not set"
+
+def get_secret(name, settings_value):
+    return get_secret_with_source(name, settings_value)[0]
 
 def quote_schema(name):
     # Quotes a schema name for SQL. A simple name (letters, digits, _ and $) is lowercased
@@ -106,10 +115,32 @@ def problem_items(general_rows, app_rows):
         for header, status in zip(headers, row):
             if status_exit_code(status) != EXIT_OK:
                 problems.append(f"{header}: {status}")
+    app_headers = app_rows[0]
     for row in app_rows[1:]:
-        if status_exit_code(row[1]) != EXIT_OK:
-            problems.append(f"{row[0]}: {row[1]}")
+        for header, status in zip(app_headers[1:], row[1:]):
+            if status_exit_code(status) != EXIT_OK:
+                # With one status column: "app: status", otherwise "app - column: status".
+                label = row[0] if len(app_headers) == 2 else f"{row[0]} - {header}"
+                problems.append(f"{label}: {status}")
     return problems
+
+def all_statuses(general_rows, app_rows):
+    # Every status of the report (general checks and every application column).
+    return list(general_rows[1]) + [status for row in app_rows[1:] for status in row[1:]]
+
+def write_json_report(path, host_name, generated_on, version, exit_code, general_rows, app_rows):
+    # Machine-readable copy of the report, for monitoring tools.
+    report = {
+        "host": host_name,
+        "generated_on": generated_on.isoformat(timespec="seconds"),
+        "version": version,
+        "status": EXIT_LABELS[exit_code],
+        "exit_code": exit_code,
+        "checks": dict(zip(general_rows[0], general_rows[1])),
+        "applications": [dict(zip(app_rows[0], row)) for row in app_rows[1:]],
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
 
 def should_notify(previous_state, exit_code, now, repeat_hours):
     # A notification is sent when the overall status changes (including back to OK after
@@ -210,6 +241,31 @@ def notify(notification_settings, state_path, host_name, exit_code, problems, re
         json.dump(state, f)
     return sent
 
+def certificate_expiry(host, port, timeout=10):
+    # Returns (expiration date in UTC, trusted). A certificate that this server does not
+    # trust (self-signed...) is still read, so that its expiration date can be checked.
+    context = ssl.create_default_context()
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            with context.wrap_socket(sock, server_hostname=host) as tls:
+                not_after = tls.getpeercert()["notAfter"]
+        trusted = True
+    except ssl.SSLCertVerificationError:
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            with context.wrap_socket(sock, server_hostname=host) as tls:
+                der = tls.getpeercert(binary_form=True)
+        with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as pem:
+            pem.write(ssl.DER_cert_to_PEM_cert(der))
+        try:
+            not_after = ssl._ssl._test_decode_cert(pem.name)["notAfter"]
+        finally:
+            os.remove(pem.name)
+        trusted = False
+    return datetime.fromtimestamp(ssl.cert_time_to_seconds(not_after), timezone.utc), trusted
+
 def status_exit_code(status):
     # Maps one status of the report to an exit code. "N/A" (check not applicable) counts as OK.
     status = str(status).strip()
@@ -234,7 +290,7 @@ def global_exit_code(statuses):
 LOG_FILE_PATTERN = r'^Customer_Platform_Health_Check_(\d{8}_\d{6})\.log$'
 
 def report_file_pattern(host_name):
-    return rf'^{re.escape(host_name)}_(\d{{8}}_\d{{6}})\.html$'
+    return rf'^{re.escape(host_name)}_(\d{{8}}_\d{{6}})\.(?:html|json)$'
 
 def cleanup_old_outputs(folder, host_name, retention_days, now=None):
     # Deletes the HTML reports and log files written by the health check that are
@@ -278,7 +334,9 @@ def any_value_set(value):
 class Platform():
 
     def __init__(self, css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url,
-                 sync_css_license_keys=False, imaging_check_mode="read"):
+                 sync_css_license_keys=False, imaging_check_mode="read",
+                 disk_warn_percent=10, disk_ko_percent=5, disk_min_free_gb=0,
+                 stale_analysis_days=0, certificate_warn_days=30, windows_services=None):
         self.css_database = css_database
         self.css_user = css_user
         self.css_password = css_password
@@ -298,9 +356,22 @@ class Platform():
         # "read": only reads the imaging settings of the console (default).
         # "validate": also sends them back to the console (PUT) to have them validated.
         self.imaging_check_mode = imaging_check_mode if imaging_check_mode in ("read", "validate") else "read"
+        # Disk space: KO under disk_ko_percent % free, WARN under disk_warn_percent % free
+        # or under disk_min_free_gb GB free (0 = no minimum in GB).
+        self.disk_warn_percent = float(disk_warn_percent)
+        self.disk_ko_percent = float(disk_ko_percent)
+        self.disk_min_free_gb = float(disk_min_free_gb or 0)
+        # Last analysis: WARN when the last snapshot is older than this (0 = check disabled).
+        self.stale_analysis_days = int(stale_analysis_days or 0)
+        # Console HTTPS certificate: WARN when it expires within this number of days.
+        self.certificate_warn_days = int(certificate_warn_days)
+        # Windows services that must be running (parts of their names), e.g. ["CAST"].
+        self.windows_services = list(windows_services or [])
         # Answers of the console that are used by several checks, fetched once per run.
         self._console_license_result = None
         self._console_is_2x = None
+        # Schemas of each application ({type: name}), filled by get_local_schema().
+        self._schemas = {}
 
     def console_license_response(self):
         # GET api/settings/license, done once per run: the license key is used both to
@@ -318,131 +389,57 @@ class Platform():
             raise value
         return value
 
-    #this function updates the CSS port number inside Customer_Platform_Health_Check_Settings.json file.
-    def update_css_details(self, json_file, host_name):
-
-        try:
-            method = "get"
-            url=f"{self.console_restURL}api/settings/measurement-settings"            
-            auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
-            headers = {"X-API-KEY": self.console_api_key}
-
-            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
-            # print(rsp.status_code)
-            if rsp.status_code == 200:
-                data = json.loads(rsp.text) 
-                port_no = data["database"]["port"]
-                host_name = data["database"]["host"]
-                # print(port_no)
-
-                with open(json_file, "r") as a_file:
-                    json_object = json.load(a_file)
-                json_object["css"]["port"] = port_no
-                json_object["css"]["host"] = host_name
-                self.css_host = host_name
-                self.css_port = port_no
-
-                with open(json_file, "w") as a_file:
-                    json.dump(json_object, a_file)
-
-                    print(f"updated the CSS port number as {port_no} and hostname as {host_name} inside Customer_Platform_Health_Check_Settings.json file.")
-                    logging.info(f"updated the CSS port number as {port_no} and hostname as {host_name} inside Customer_Platform_Health_Check_Settings.json file.")
-
-            else:
-                port_no = 2282
-
-                with open(json_file, "r") as a_file:
-                    json_object = json.load(a_file)
-                json_object["css"]["port"] = port_no
-                json_object["css"]["host"] = host_name
-                self.css_host = host_name
-                self.css_port = port_no
-
-                with open(json_file, "w") as a_file:
-                    json.dump(json_object, a_file)
-
-                    print(f"updated the CSS port number as {port_no} and hostname as {host_name} inside Customer_Platform_Health_Check_Settings.json file.")
-                    logging.info(f"updated the CSS port number as {port_no} and hostname as {host_name} inside Customer_Platform_Health_Check_Settings.json file.")
-
-        except Exception as e:
-            print('some exception has occured! while executing update_css_details() function.\n Please resolve them or contact developers.')
-            logging.error('some exception has occured! while executing update_css_details() function.\n Please resolve them or contact developers.')
-            print(e)
-            logging.error(e)
-   
     def get_applications_from_console(self):
-        method = "get"
-        url=f"{self.console_restURL}api/applications"
+        # Returns {application name: guid}, or None when the console could not be read.
+        url = f"{self.console_restURL}api/applications"
         auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
         headers = {"X-API-KEY": self.console_api_key}
-
         try:
-            #fetching the Application list and details.
-            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
-            # print(rsp.status_code)
-            if rsp.status_code == 200:
-                apps = json.loads(rsp.text) 
-                apps_dict = {}
-                for app in apps['applications']:
-                    app_name = app["name"]
-                    app_guid = app["guid"]
-                    apps_dict[app_name] = app_guid
-                return apps_dict
+            rsp = requests.request("get", url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
+            if rsp.status_code != 200:
+                logging.error(f"get_applications_from_console() :- status code {rsp.status_code} while reading the applications.")
+                return None
+            return {app["name"]: app["guid"] for app in json.loads(rsp.text)['applications']}
         except Exception as e:
-            logging.error("get_applications_from_console() :- some exception has occured while getting applications from console! \n Please resolve them or contact developers")
-            print('get_applications_from_console() :- some exception has occured while getting applications from console! \n Please resolve them or contact developers')
-            logging.error(e)
-            print(e)
+            logging.error(f"get_applications_from_console() :- the applications could not be read from the console: {e}")
+            return None
 
     def get_the_license_from_the_console(self):
+        # Returns the license key of the console, 0 when no key is set,
+        # or None when the console could not be read.
         try:
             rsp = self.console_license_response()
-            # print(rsp.status_code)
-            if rsp.status_code == 200:
-                data = json.loads(rsp.text) 
-                if data["license"]:
-                    return data["license"]
-                else:
-                    return 0
+            if rsp.status_code != 200:
+                return None
+            return json.loads(rsp.text).get("license") or 0
         except Exception as e:
-            logging.error("get_the_license_from_the_console() :- some exception has occured while getting application license from the console! \n Please resolve them or contact developers")
-            print('get_the_license_from_the_console() :- some exception has occured while getting application license from the console! \n Please resolve them or contact developers')
-            logging.error(e)
-            print(e)
+            logging.error(f"get_the_license_from_the_console() :- the license key could not be read from the console: {e}")
+            return None
 
     def get_local_schema(self, guid):
         # Returns the name of the local schema of the application,
         # NOT_ANALYZED when the console answers but the application has no local schema yet,
         # or None when the console could not be read (error, timeout...).
-        url=f"{self.console_restURL}api/aic/applications/{guid}"
+        # The schemas of the application are kept for the other checks (last analysis).
+        url = f"{self.console_restURL}api/aic/applications/{guid}"
         auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
         headers = {"X-API-KEY": self.console_api_key}
-
         try:
-            #fetching the app schemas.
             rsp = requests.get(url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
-            # print(rsp.status_code)
-            if rsp.status_code == 200:
-                data = json.loads(rsp.text) 
-
-                for schema in data.get("schemas") or []:
-                    if schema.get("type") == 'local':
-                        local_schema = schema["name"]
-                        logging.info(f'local schema = [{local_schema}]')                  
-                        return local_schema 
-
-                logging.info(f'no local schema for application guid [{guid}]: the application has not been analyzed yet.')
-                return NOT_ANALYZED
-            else:
-                print("Some error has occured! While fetching local schema.")
-                print(rsp.text)
+            if rsp.status_code != 200:
                 logging.error(f'get_local_schema() :- status code {rsp.status_code} while fetching the local schema of application guid [{guid}].')
-
+                return None
+            data = json.loads(rsp.text)
+            schemas = {schema.get("type"): schema.get("name") for schema in data.get("schemas") or []}
+            self._schemas[guid] = schemas
+            if schemas.get("local"):
+                logging.info(f'local schema = [{schemas["local"]}]')
+                return schemas["local"]
+            logging.info(f'no local schema for application guid [{guid}]: the application has not been analyzed yet.')
+            return NOT_ANALYZED
         except Exception as e:
-            print('some exception has occured! While fetching local schema.\n Please resolve them or contact developers')
-            print(e)
             logging.error(f'get_local_schema() :- exception while fetching the local schema of application guid [{guid}]: {e}')
-        return None
+            return None
 
     def update_application_license_key(self, app_local_schema, console_license_key):
 
@@ -456,14 +453,8 @@ class Platform():
                 user=self.css_user,
                 password=self.css_password
             )
-            connection.autocommit = True 
-            # Create a cursor object to execute SQL queries
+            connection.autocommit = True
             cursor = connection.cursor()
-            # if '.' in application_name:
-            #     application_name = application_name.replace('.','_')
-            # if '-' in application_name:
-            #     application_name = application_name.replace('-','_')
-            # Execute a simple query to fetch the license key from css
             cursor.execute(f"select * from {quote_schema(app_local_schema)}.sys_licenses")
             # Fetch the result
             result = cursor.fetchone()
@@ -477,10 +468,7 @@ class Platform():
             connection.commit()
             cursor.close()
         except Exception as e:
-            logging.error(f"update_application_license_key() :- some exception has occured while updating application license in the CSS for the local schema named {app_local_schema} ! \nPlease resolve them or contact developers")
-            print(f'update_application_license_key() :- some exception has occured while updating application license in the CSS for the local schema named {app_local_schema} ! \n Please resolve them or contact developers')
-            logging.error(e)
-            print(e)
+            logging.error(f"update_application_license_key() :- the license key could not be updated in the local schema {app_local_schema}: {e}")
         finally:
             if connection is not None:
                 connection.close()
@@ -495,25 +483,17 @@ class Platform():
                 user=self.css_user,
                 password=self.css_password
             )
-            # Create a cursor object to execute SQL queries
             cursor = connection.cursor()
-            # Execute a simple query to fetch the current PostgreSQL version
             cursor.execute("SELECT version();")
-            # Fetch the result
             result = cursor.fetchone()
-            logging.info("check_postgres_status() :- OK - the database is up and accept connection.")
-            # print("OK the database is up and accept connection.")
-            # Close the cursor and connection
+            logging.info("check_postgres_status() :- OK - the database is up and accepts connections.")
             cursor.close()
             connection.close()
 
             return f"OK {result}"
         
         except Exception as e:
-            logging.info("check_postgres_status() :- KO - the database is not accepting connection).")
-            logging.error(f"check_postgres_status() :- PostgreSQL connection failed: {e}")
-            # print("KO the database is not accepting connection.")
-            # print("PostgreSQL connection failed:", e)
+            logging.error(f"check_postgres_status() :- KO - PostgreSQL connection failed: {e}")
             return "KO - the database is not accepting connection"
 
     def calculate_remaining_days(self, date_string):
@@ -581,15 +561,8 @@ class Platform():
                 user=self.css_user,
                 password=self.css_password
             )
-            # Create a cursor object to execute SQL queries
             cursor = connection.cursor()
-            # if '.' in application_name:
-            #     application_name = application_name.replace('.','_')
-            # if '-' in application_name:
-            #     application_name = application_name.replace('-','_')
-            # Execute a simple query to fetch the license key from css
             cursor.execute(f"select * from {quote_schema(app_local_schema)}.sys_licenses")
-            # Fetch the result
             result = cursor.fetchone()
             cursor.close()
 
@@ -607,8 +580,6 @@ class Platform():
             logging.error("check_the_license_key_in_css() :- ERR - some error occurred that prevented to get the status -> "+str(e))
             if app_local_schema is None:
                 return STATUS_NOT_ANALYZED
-            # print("ERR some error occurred that prevented to get the status -> ",e)
-            # print("PostgreSQL connection failed:", e)
             return 'ERR'
         finally:
             if connection is not None:
@@ -627,14 +598,8 @@ class Platform():
 
             if not license_key_details.get("license"):
                 logging.info('check_the_license_key_in_console() :- KO - at the date of the check the license key is not set.')
-                # print('KO at the date of the check the license key has expired or is not set.')
                 return 'KO - License key is not set'
             else:
-                # logging.info("check_the_license_key_in_console() :- License Key:" + str(license_key_details["license"]))
-                # print("License Key:", license_key_details["license"])
-                # logging.info("check_the_license_key_in_console() :- Expiry Date:" + str(license_key_details["expirationDate"]))
-                # print("Expiry Date:", license_key_details["expirationDate"])
-
                 return self.license_expiry_status('check_the_license_key_in_console', license_key_details.get("expirationDate"))
         except Exception as e:
             logging.error("check_the_license_key_in_console() :- ERR - some error occurred that prevented to get the status -> "+str(e))
@@ -649,17 +614,18 @@ class Platform():
                 try:
                     usage = psutil.disk_usage(partition.mountpoint)
                     percent_free = 100 - usage.percent
-    
+                    free_gb = usage.free / 1024 ** 3
+
                     drive = partition.mountpoint
-    
-                    if percent_free < 5:
+
+                    if percent_free < self.disk_ko_percent:
                         status = "KO"
-                    elif percent_free < 10:
+                    elif percent_free < self.disk_warn_percent or (self.disk_min_free_gb and free_gb < self.disk_min_free_gb):
                         status = "WARN"
                     else:
                         status = "OK"
-    
-                    details[drive] = f"{drive}: {status} - ({percent_free:.1f}% free space remaining)"
+
+                    details[drive] = f"{drive}: {status} - ({percent_free:.1f}% free space remaining, {free_gb:.1f} GB)"
                     logging.info(details[drive])
     
                     if status == "KO":
@@ -697,7 +663,6 @@ class Platform():
 
         try:
             rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
-            # print(rsp.status_code)
             if rsp.status_code == 200:
                 res = json.loads(rsp.text) 
                 aip_console_version = res["apiVersion"]
@@ -746,7 +711,7 @@ class Platform():
                         logging.error(f"check_REST_Client_status() :- KO - status code is '{response.status_code}' and '{url}' is not working.")
                         return 'KO'
                 except Exception as e:
-                    logging.error(f"check_REST_Client_status() :- ERR - some exception has occured while executing this function: "+ str(e))
+                    logging.error(f"check_REST_Client_status() :- ERR - '{url}' could not be reached: {e}")
                     return 'ERR'
                 
             if self.is_aip_console_version_2x():
@@ -772,7 +737,7 @@ class Platform():
                 return "N/A for AIP Console Version-1.X"
 
         except Exception as e:
-            logging.error("check_HDED() :- some exception has occured while executing this function:"+ str(e))
+            logging.error(f"check_HDED() :- ERR - the HDED check failed: {e}")
             return f"ERR - 'hded' service was not found.\n{e}"        
 
     def check_imaging_loaded(self):
@@ -786,7 +751,6 @@ class Platform():
 
             try:
                 rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
-                # print(rsp.status_code)
                 if rsp.status_code == 200:
                     imaging_details = json.loads(rsp.text) 
                     if not any_value_set(imaging_details):
@@ -814,6 +778,83 @@ class Platform():
         else:
             return "N/A for AIP Console Version-1.X"
         
+    def check_last_analysis(self, guid):
+        # Date of the last snapshot of the application, read in the central schema
+        # (table dss_snapshots). WARN when it is older than stale_analysis_days.
+        central_schema = self._schemas.get(guid, {}).get("central")
+        if not central_schema:
+            return "N/A - central schema unknown"
+        connection = None
+        try:
+            connection = psycopg2.connect(host=self.css_host, port=self.css_port, dbname=self.css_database,
+                                          user=self.css_user, password=self.css_password)
+            cursor = connection.cursor()
+            cursor.execute(f"select max(functional_date) from {quote_schema(central_schema)}.dss_snapshots")
+            last = cursor.fetchone()[0]
+            cursor.close()
+        except Exception as e:
+            logging.error(f"check_last_analysis() :- ERR - the snapshots of {central_schema} could not be read: {e}")
+            return "ERR"
+        finally:
+            if connection is not None:
+                connection.close()
+        if last is None:
+            return "WARN - No snapshot found"
+        last_date = last.date() if isinstance(last, datetime) else last
+        days = (datetime.now().date() - last_date).days
+        if days > self.stale_analysis_days:
+            return f"WARN - Last snapshot on {last_date.isoformat()} ({days} days ago, alert threshold: {self.stale_analysis_days} days)"
+        return f"OK - Last snapshot on {last_date.isoformat()} ({days} days ago)"
+
+    def check_console_certificate(self):
+        # Expiration of the HTTPS certificate of the console (only for an https:// URL).
+        url = urlparse(self.console_restURL)
+        if url.scheme != "https":
+            return None
+        try:
+            expiry, trusted = certificate_expiry(url.hostname, url.port or 443)
+        except Exception as e:
+            logging.error(f"check_console_certificate() :- ERR - the certificate of {url.hostname} could not be read: {e}")
+            return f"ERR - certificate could not be read ({e})"
+        days = (expiry.date() - datetime.now(timezone.utc).date()).days
+        note = "" if trusted else ", not trusted by this server"
+        if days < 0:
+            status = f"KO - Certificate has expired on {expiry.date().isoformat()}{note}"
+        elif days < self.certificate_warn_days:
+            status = f"WARN - Certificate expires on {expiry.date().isoformat()} ({days} days left{note})"
+        else:
+            status = f"OK - Certificate expires on {expiry.date().isoformat()} ({days} days left{note})"
+        logging.info(f"check_console_certificate() :- {status}")
+        return status
+
+    def check_windows_services(self):
+        # Every Windows service whose name contains one of windows_services must be running.
+        if not self.windows_services:
+            return None
+        try:
+            services = [(service.name(), service.status()) for service in psutil.win_service_iter()]
+        except Exception as e:
+            logging.error(f"check_windows_services() :- ERR - the Windows services could not be read: {e}")
+            return f"ERR - the Windows services could not be read ({e})"
+        stopped, missing, running = [], [], 0
+        for pattern in self.windows_services:
+            matching = [(name, status) for name, status in services if pattern.lower() in name.lower()]
+            if not matching:
+                missing.append(pattern)
+            for name, status in matching:
+                if status == "running":
+                    running += 1
+                else:
+                    stopped.append(f"{name} ({status})")
+        if stopped:
+            status = "KO - Not running: " + ", ".join(stopped)
+        elif missing:
+            status = "ERR - No service found for: " + ", ".join(missing)
+        else:
+            status = f"OK - {running} service(s) running"
+        logging.info(f"check_windows_services() :- {status}")
+        return status
+
     def create_html_table(self, data, data_general_status, host_name, current_date_time, exe_version, exit_code=None):
         
         table_html = ""
@@ -915,17 +956,30 @@ class Platform():
 def run_checks(platform_obj):
     # Runs every check and returns the two tables of the report:
     # the general status table and the application table (each with its header row).
-    table_data_general_status = [["CSS Status", "DiskSpace in attached disk drives", "License Key in Console", "Engineering/Health Dashboard", "Imaging settings in Console"]]
-    table_data = [["Application Name", "License Key in CSS"]]
+    # Optional checks add a column only when they are enabled.
+    general_headers = ["CSS Status", "DiskSpace in attached disk drives", "License Key in Console", "Engineering/Health Dashboard", "Imaging settings in Console"]
 
     logging.info('checking platform health.....')
-    DiskSpace_status = platform_obj.check_diskspace()
-    CSS_Status = platform_obj.check_postgres_status()
-    Console_LK_status = platform_obj.check_the_license_key_in_console()
-    HDED_status = platform_obj.check_HDED()
-    Imaging_is_loaded = platform_obj.check_imaging_loaded()
+    general_values = [
+        platform_obj.check_postgres_status(),
+        platform_obj.check_diskspace(),
+        platform_obj.check_the_license_key_in_console(),
+        platform_obj.check_HDED(),
+        platform_obj.check_imaging_loaded(),
+    ]
+    certificate_status = platform_obj.check_console_certificate()
+    if certificate_status is not None:
+        general_headers.append("Console certificate")
+        general_values.append(certificate_status)
+    services_status = platform_obj.check_windows_services()
+    if services_status is not None:
+        general_headers.append("Windows services")
+        general_values.append(services_status)
 
     logging.info('-----------------------------------------------------------------------------------------')
+
+    check_analyses = platform_obj.stale_analysis_days > 0
+    table_data = [["Application Name", "License Key in CSS"] + (["Last analysis"] if check_analyses else [])]
 
     applications = platform_obj.get_applications_from_console()
     console_license_key = platform_obj.get_the_license_from_the_console()
@@ -933,101 +987,207 @@ def run_checks(platform_obj):
     if applications:
         for application, app_guid in sorted(applications.items(), key=lambda x: x[0].lower()):
             app_local_schema = platform_obj.get_local_schema(app_guid)
+            last_analysis = "N/A"
             if app_local_schema == NOT_ANALYZED:
                 logging.info(f'{application} :- {STATUS_NOT_ANALYZED}')
-                table_data.append([application, STATUS_NOT_ANALYZED])
+                license_status = STATUS_NOT_ANALYZED
             elif app_local_schema is not None:
-                logging.info(f'checking platform health for {application}.....')
-                logging.info(f'checking app_local_schema {app_local_schema}.....')
+                logging.info(f'checking platform health for {application} (local schema {app_local_schema}).....')
 
                 # Only when enabled in the settings, and only a real key: if the console call failed (None)
                 # or returned no key (0 / ""), the key already stored in the CSS must be kept.
                 if platform_obj.sync_css_license_keys and console_license_key:
                     platform_obj.update_application_license_key(app_local_schema, console_license_key)
 
-                CSS_LK_status = platform_obj.check_the_license_key_in_css(app_local_schema)
-                table_data.append([application, CSS_LK_status])
+                license_status = platform_obj.check_the_license_key_in_css(app_local_schema)
+                if check_analyses:
+                    last_analysis = platform_obj.check_last_analysis(app_guid)
             else:
-                logging.info(f'Not able to get app_local_schema [{app_local_schema}] for application [{application}] / app_guid [{app_guid}].....')
-                table_data.append([application, 'KO - Not able to get local schema'])
+                logging.info(f'Not able to get the local schema of application [{application}] / app_guid [{app_guid}].')
+                license_status = 'KO - Not able to get local schema'
+            table_data.append([application, license_status] + ([last_analysis] if check_analyses else []))
 
             logging.info('-----------------------------------------------------------------------------------------')
     else:
-        table_data.append(['N/A', 'N/A'])
+        table_data.append(['N/A'] * len(table_data[0]))
 
     logging.info('-----------------------------------------------------------------------------------------')
 
-    table_data_general_status.append([CSS_Status, DiskSpace_status, Console_LK_status, HDED_status, Imaging_is_loaded])
-    return table_data_general_status, table_data
+    return [general_headers, general_values], table_data
 
 
-def main():
+def load_settings(settings_path):
+    with open(settings_path) as f:
+        return json.load(f)
+
+
+def make_platform(data):
+    # Creates the Platform from the settings, with the secrets read by get_secret().
+    disk = data.get('disk_space', {})
+    return Platform(
+        data['css']['database'], data['css']['user'],
+        get_secret('css_password', data['css']['password']),
+        data['css']['host'], data['css']['port'],
+        data['console']['restURL'], data['console']['standalone_version']['user'],
+        get_secret('console_password', data['console']['standalone_version']['password']),
+        get_secret('console_api_key', data['console']['enterprise_version']['api_key']),
+        data['warnDays'], data['dashboard_url'],
+        sync_css_license_keys=data.get('sync_css_license_keys', False),
+        imaging_check_mode=data.get('imaging_check_mode', 'read'),
+        disk_warn_percent=disk.get('warn_percent', 10),
+        disk_ko_percent=disk.get('ko_percent', 5),
+        disk_min_free_gb=disk.get('min_free_gb', 0),
+        stale_analysis_days=data.get('stale_analysis_days', 0),
+        certificate_warn_days=data.get('certificate_warn_days', 30),
+        windows_services=data.get('windows_services', []),
+    )
+
+
+def check_config(settings_path):
+    # --check-config: shows which settings and secrets are used, without running the checks.
+    # Returns 0 when the configuration looks usable, 3 otherwise.
+    problems = []
+    print(f"Customer_Platform_Health_Check version {read_version()}")
+    print(f"Settings file: {settings_path}")
+    try:
+        data = load_settings(settings_path)
+    except Exception as e:
+        print(f"  ERR - the settings file could not be read: {e}")
+        return EXIT_ERR
+    try:
+        print(f"CSS: {data['css']['host']}:{data['css']['port']} database {data['css']['database']} user {data['css']['user']}")
+        print(f"Console: {data['console']['restURL']}")
+        print(f"Dashboard: {data['dashboard_url']}")
+        output = data['html_file_path']
+    except KeyError as e:
+        print(f"  ERR - missing setting: {e}")
+        return EXIT_ERR
+    writable = os.path.isdir(output) and os.access(output, os.W_OK)
+    print(f"Reports and logs folder: {output} ({'writable' if writable else 'NOT WRITABLE OR MISSING'})")
+    if not writable:
+        problems.append("output folder")
+    notifications = data.get('notifications', {})
+    email = notifications.get('email') or {}
+    secrets = [
+        ("css_password", data['css'].get('password')),
+        ("console_password", data['console'].get('standalone_version', {}).get('password')),
+        ("console_api_key", data['console'].get('enterprise_version', {}).get('api_key')),
+        ("smtp_password", email.get('password')),
+        ("webhook_url", notifications.get('webhook_url')),
+    ]
+    print("Secrets (values are not shown):")
+    for name, settings_value in secrets:
+        print(f"  {name}: {get_secret_with_source(name, settings_value)[1]}")
+    channels = []
+    if email.get('smtp_host') and email.get('to'):
+        channels.append(f"e-mail to {', '.join(email['to'])} via {email['smtp_host']}")
+    if get_secret('webhook_url', notifications.get('webhook_url')):
+        channels.append("webhook")
+    state = "enabled" if notifications.get('enabled') else "disabled"
+    print(f"Notifications: {state}, channels: {', '.join(channels) or 'none'}")
+    if notifications.get('enabled') and not channels:
+        problems.append("notifications enabled without any channel")
+    for problem in problems:
+        print(f"  ERR - {problem}")
+    return EXIT_ERR if problems else EXIT_OK
+
+
+def test_notification(settings_path):
+    # --test-notification: sends a test message on every configured channel.
+    data = load_settings(settings_path)
+    notifications = data.get('notifications', {})
+    host_name = socket.gethostname().strip().lower()
+    subject = f"[TEST] Customer Platform Health Check - {host_name}"
+    body = f"Test message sent by Customer_Platform_Health_Check version {read_version()} on {host_name}."
+    results = []
+    email = notifications.get('email') or {}
+    if email.get('smtp_host') and email.get('to'):
+        try:
+            send_email(email, subject, body)
+            results.append(("e-mail", "sent"))
+        except Exception as e:
+            results.append(("e-mail", f"FAILED: {e}"))
+    webhook_url = get_secret('webhook_url', notifications.get('webhook_url'))
+    if webhook_url:
+        try:
+            send_webhook(webhook_url, subject, body)
+            results.append(("webhook", "sent"))
+        except Exception as e:
+            results.append(("webhook", f"FAILED: {e}"))
+    if not results:
+        print("No notification channel is configured (notifications.email or notifications.webhook_url).")
+        return EXIT_ERR
+    for channel, result in results:
+        print(f"{channel}: {result}")
+    return EXIT_OK if all(result == "sent" for _, result in results) else EXIT_ERR
+
+
+def parse_arguments(argv):
+    parser = argparse.ArgumentParser(prog="Customer_Platform_Health_Check",
+                                     description="Checks the health of a CAST platform and writes an HTML report.")
+    parser.add_argument("--settings", help="path of the settings file (default: next to the EXE, then the current folder)")
+    parser.add_argument("--check-config", action="store_true", help="show the settings and secrets that are used, without running the checks")
+    parser.add_argument("--test-notification", action="store_true", help="send a test e-mail and/or webhook message")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {read_version()}")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
     # Runs the health check and returns its exit code (0 = OK, 1 = WARN, 2 = KO, 3 = ERR).
+    args = parse_arguments(sys.argv[1:] if argv is None else argv)
+    if args.check_config or args.test_notification:
+        try:
+            settings_path = args.settings or find_settings_file()
+        except FileNotFoundError as e:
+            print(f"ERR - {e}")
+            return EXIT_ERR
+        return check_config(settings_path) if args.check_config else test_notification(settings_path)
+
     exit_code = EXIT_ERR
     try:
-        settings_path = find_settings_file()
-        with open(settings_path) as f:
-            # returns JSON object as a dictionary
-            data = json.load(f)
+        settings_path = args.settings or find_settings_file()
+        data = load_settings(settings_path)
 
-        # Write logs to a file. Create output filename based on the file name and timestamp.
-        # Logging is set up first, so that every later message (secrets, checks) goes to this file.
+        # Logging is set up first, so that every later message (secrets, checks) goes to the log file.
         html_file_path = data['html_file_path']
         current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
         log_path = os.path.join(html_file_path, f'Customer_Platform_Health_Check_{current_time}.log')
         logging.basicConfig(filename=log_path, level=logging.INFO, format="%(asctime)s %(message)s", filemode='w', force=True)
 
-        css_database = data['css']['database']
-        css_user = data['css']['user']
-        css_password = get_secret('css_password', data['css']['password'])
-        css_host = data['css']['host']
-        css_port = data['css']['port']
-        console_restURL = data['console']['restURL']
-        console_user = data['console']['standalone_version']['user']
-        console_password = get_secret('console_password', data['console']['standalone_version']['password'])
-        console_api_key = get_secret('console_api_key', data['console']['enterprise_version']['api_key'])
-        warnDays = data['warnDays']
-        dashboard_url = data['dashboard_url']
-        # Optional settings (older settings files do not have them).
-        sync_css_license_keys = data.get('sync_css_license_keys', False)
-        imaging_check_mode = data.get('imaging_check_mode', 'read')
-        retention_days = data.get('retention_days', 30)
-        notification_settings = data.get('notifications', {})
         version = read_version()
         exe_version = f'Version-{version}'
         logging.info(f'Customer_Platform_Health_Check {exe_version} - settings file: {settings_path}')
 
-        platform_obj = Platform(css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url,
-                                sync_css_license_keys=sync_css_license_keys, imaging_check_mode=imaging_check_mode)
-
+        platform_obj = make_platform(data)
         current_date_time = datetime.now()
         host_name = socket.gethostname().strip().lower()
 
         table_data_general_status, table_data = run_checks(platform_obj)
-        all_statuses = table_data_general_status[1] + [row[1] for row in table_data[1:]]
-        overall_exit_code = global_exit_code(all_statuses)
+        overall_exit_code = global_exit_code(all_statuses(table_data_general_status, table_data))
 
-        # Generate the HTML report
+        # HTML report, and its JSON copy (timestamped, plus <host>_latest.json at a fixed path).
         html_table = platform_obj.create_html_table(table_data, table_data_general_status, host_name, current_date_time, exe_version, exit_code=overall_exit_code)
-
-        # Write HTML to a file. Create output filename based on the host name and timestamp
         current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
         local_html_path = os.path.join(html_file_path, f'{host_name}_{current_time}.html')
         with open(local_html_path, "w") as file:
             file.write(html_table)
+        for json_name in (f'{host_name}_{current_time}.json', f'{host_name}_latest.json'):
+            write_json_report(os.path.join(html_file_path, json_name), host_name, current_date_time, version,
+                              overall_exit_code, table_data_general_status, table_data)
 
-        print(f"report for {host_name} is created and saved at location -> {local_html_path}")
+        print(f"Report for {host_name} saved to {local_html_path}")
         logging.info(f"report for {host_name} is created and saved at location -> {local_html_path}")
         exit_code = overall_exit_code
 
         # Notify by e-mail and/or webhook when the overall status calls for it.
         try:
-            notify(notification_settings, os.path.join(html_file_path, NOTIFICATION_STATE_FILE_NAME), host_name,
+            notify(data.get('notifications', {}), os.path.join(html_file_path, NOTIFICATION_STATE_FILE_NAME), host_name,
                    exit_code, problem_items(table_data_general_status, table_data), local_html_path, version)
         except Exception as e:
             logging.error(f"notify() :- the notification could not be sent: {e}")
 
         # Delete the reports and logs older than retention_days (the current ones are kept).
+        retention_days = data.get('retention_days', 30)
         try:
             deleted = cleanup_old_outputs(html_file_path, host_name, retention_days)
             if deleted:
@@ -1036,12 +1196,10 @@ def main():
             logging.error(f"cleanup_old_outputs() :- the old reports and logs could not be deleted: {e}")
 
     except Exception as e:
-        print('some exception has occured! while executing __main__ function.\n Please resolve them or contact developers.')
-        logging.error('some exception has occured! while executing __main__ function.\n Please resolve them or contact developers.')
-        print(e)
-        logging.error(e)
+        print(f"ERR - the health check could not be completed: {e}")
+        logging.error(f"main() :- ERR - the health check could not be completed: {e}")
 
-    print(f"exit code: {exit_code}")
+    print(f"Exit code: {exit_code} ({EXIT_LABELS[exit_code]})")
     logging.info(f"exit code: {exit_code} (0 = OK, 1 = WARN, 2 = KO, 3 = ERR)")
     return exit_code
 
