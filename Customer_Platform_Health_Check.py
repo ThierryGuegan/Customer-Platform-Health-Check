@@ -665,7 +665,7 @@ if __name__ == "__main__":
         warnDays = data['warnDays']
         dashboard_url = data['dashboard_url']
         html_file_path = data['html_file_path']
-        exe_version = 'Version-1.0.0.5'
+        exe_version = 'Version-1.0.0.6'
 
         isExist = os.path.exists(current_directory)
 
