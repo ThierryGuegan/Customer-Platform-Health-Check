@@ -1,0 +1,18 @@
+# Opens pull requests to keep the Python dependencies and the GitHub Actions up to date.
+# Every pull request runs the "Build EXE" workflow (tests, build and smoke test).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      python-dependencies:
+        patterns: ['*']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns: ['*']
