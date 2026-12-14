@@ -54,14 +54,14 @@ This file contains critical configuration values, including:
 - HDED Dashborad URL
 - HTML FILE PATH
 
-Additionally, the EXE version (Version-1.0.0.4) is hardcoded.
+Additionally, the EXE version (Version-1.0.0.5) is hardcoded.
 
 **2. Log File Creation:**
 The script creates a log file named Customer_Platform_Health_Check_date_time.log (timestamped file) in the configured output directory to record all actions and errors.
 
-**3. CSS Configuration Update:**
-Fetches the CSS port number and hostname from the AIP Console.
-Updates the CSS Port and CSS Hostname in the JSON configuration file.
+**3. CSS Configuration Update (disabled):**
+This step is currently disabled: the call to `update_css_details()` is commented out in the script. The CSS host and port are read as they are from the JSON configuration file, so keep them up to date there.
+When enabled, it fetches the CSS port number and hostname from the AIP Console and updates them in the JSON configuration file.
 
 **4. Fetching Data from AIP Console:**
 Retrieves the License Key from the console.
@@ -110,7 +110,7 @@ Rules:
 
 ### Main Functionalities(Methods):
 
-- **update_css_details(json_file, host_name)**:- Updates CSS database configuration in the JSON file with the latest port and host details.
+- **update_css_details(json_file, host_name)**:- Updates CSS database configuration in the JSON file with the latest port and host details. Not called at the moment (see step 3).
 
 - **get_applications_from_console()**:- Fetches application details from the console.
 
