@@ -15,5 +15,8 @@
   },
   "dashboard_url": "http://localhost:8087/",
   "warnDays": 30,
-  "html_file_path": "C:\\CAST"
+  "html_file_path": "C:\\CAST",
+  "retention_days": 30,
+  "sync_css_license_keys": false,
+  "imaging_check_mode": "read"
 }

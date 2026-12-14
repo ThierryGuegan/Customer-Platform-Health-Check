@@ -32,12 +32,23 @@ Example JSON Structure
   },
   "dashboard_url": "HDED Dashboard URL",
   "warnDays": 30,
-  "html_file_path": "HTML FILE PATH"
+  "html_file_path": "HTML FILE PATH",
+  "retention_days": 30,
+  "sync_css_license_keys": false,
+  "imaging_check_mode": "read"
 }
 ```
 Update the Customer_Platform_Health_Check_Settings.json file with the appropriate database, console, and user configurations.
 
 `warnDays` is the license alert threshold: a license that expires in fewer than `warnDays` days is reported as `WARN`. The default is 30 days, suited to licenses renewed every year. The settings file is not overwritten when the EXE is updated, so change this value on each monitored machine.
+
+The last three settings are optional: a settings file without them uses the default values below.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `retention_days` | `30` | HTML reports and log files older than this number of days are deleted from `html_file_path` at the end of each run. Only files written by the health check are deleted (`<hostname>_<date>_<time>.html` and `Customer_Platform_Health_Check_<date>_<time>.log`). `0` keeps every file. |
+| `sync_css_license_keys` | `false` | `true`: before checking an application, its license key in the CSS is replaced by the license key of the console (previous behavior). `false`: the health check only reads the CSS, so the "License Key in CSS" column shows the key really stored for each application. |
+| `imaging_check_mode` | `"read"` | `"read"`: the imaging settings of the console are only read and must not be empty. `"validate"`: they are also sent back to the console (`PUT`), which validates them (previous behavior). |
 
 ### How It Works
 The Customer_Platform_Health_Check.exe follows these steps to perform its operations:
@@ -53,6 +64,7 @@ This file contains critical configuration values, including:
 - AIP Console URL and Credentials
 - HDED Dashborad URL
 - HTML FILE PATH
+- Retention of the reports and logs, license key sync and imaging check mode (optional)
 
 Additionally, the EXE version (Version-1.0.0.6) is hardcoded.
 
@@ -67,8 +79,8 @@ When enabled, it fetches the CSS port number and hostname from the AIP Console a
 Retrieves the License Key from the console.
 Fetches the list of applications along with their details from the console.
 
-**5. Updating License Keys:**
-Updates the License Key for each application in the CSS database table (sys_licenses). This is skipped when no key could be read from the console (console not reachable, error or no key set), so the keys already stored in the CSS are kept.
+**5. Updating License Keys (optional, off by default):**
+Only when `sync_css_license_keys` is `true`: updates the License Key for each analyzed application in the CSS database table (sys_licenses), when it differs from the console key. This is skipped when no key could be read from the console (console not reachable, error or no key set), so the keys already stored in the CSS are kept.
 
 **6. Health Checks:**
 Performs various health checks, including:
@@ -77,7 +89,7 @@ Performs various health checks, including:
 - **License Key Status:** Verifies license key validity in CSS and Console.
 - **Disk Space:** Checks if sufficient disk space is available on all the attached drives.
 - **HDED Service Status:** Ensures the HDED service is running and its URL is functional.
-- **Imaging Status:** Confirms whether Imaging viewer settings are set (URL & API key) in Imaging Console.
+- **Imaging Status:** Confirms whether Imaging viewer settings are set (URL & API key) in Imaging Console. With `imaging_check_mode` set to `"validate"`, the settings are also sent back to the console so that it validates them.
 
 **7. Generating an HTML Report:**
 - Collects data such as:
@@ -86,7 +98,10 @@ Performs various health checks, including:
 	3. 	Application Details
 - Adds a **LICENSE ALERT** banner at the top of the report when at least one license (console or application) is about to expire, has expired, is not set or has no readable expiration date. See [License Expiry Alert](#license-expiry-alert).
 - Creates an HTML file summarizing the results in a table format.
-- Saves the timestamped file in the configured output directory. 
+- Saves the timestamped file in the configured output directory.
+
+**8. Cleanup:**
+Deletes the reports and log files older than `retention_days` from the configured output directory. 
 
 
 ### License Expiry Alert
@@ -116,7 +131,7 @@ Rules:
 
 - **get_the_license_from_the_console()**:- Retrieves the license key details from the console.
 
-- **update_application_license_key(app_local_schema, console_license_key)**:- Updates the application license key in the CSS database.
+- **update_application_license_key(app_local_schema, console_license_key)**:- Updates the application license key in the CSS database when it differs. Called only when `sync_css_license_keys` is `true`.
 
 - **check_the_license_key_in_console()**:- Returns the status of the console license key from its expiration date.
 
@@ -134,12 +149,14 @@ Rules:
 
 - **check_HDED()**:- Validates the status of the HDED service and its associated URL.
 
-- **check_imaging_loaded()**:- Confirms whether imaging is loaded.
+- **check_imaging_loaded()**:- Confirms whether the imaging settings are set (and, in `"validate"` mode, accepted by the console).
+
+- **cleanup_old_outputs(folder, host_name, retention_days)**:- Deletes the reports and logs written by the health check that are older than `retention_days`.
 
 - **create_html_table(data, data_general_status, host_name, current_date_time, exe_version)**:- Generates the HTML report: the license alert banner, then the general status table and the application table. Values are HTML-escaped.
 
 ### Logs
-The script logs details of its execution inside Customer_Platform_Health_Check.log file.
+The script logs details of its execution inside a `Customer_Platform_Health_Check_<date>_<time>.log` file in the configured output directory. Logs older than `retention_days` are deleted.
 
 ### Error Handling
 - Errors during execution are logged for debugging purposes.
@@ -148,11 +165,15 @@ The script logs details of its execution inside Customer_Platform_Health_Check.l
 ## Build the executable 
 The EXE is built automatically on Windows by the GitHub Actions workflow [`.github/workflows/build-exe.yml`](.github/workflows/build-exe.yml), with Python 3.12 and PyInstaller (`Customer_Platform_Health_Check.spec`).
 
-- **Every push** that changes the script, the `.spec` file, the version file or `requirements.txt` builds the EXE. Download it from the **Actions** tab: open the run, then **Artifacts > Customer_Platform_Health_Check** (kept 90 days by default).
+- **Every push** that changes the script, the tests, the `.spec` file, the version file or the requirements runs the tests (`tests/`, with pytest) and builds the EXE. Download it from the **Actions** tab: open the run, then **Artifacts > Customer_Platform_Health_Check** (kept 90 days by default).
 - **A tag** such as `v1.0.0.7` also creates a GitHub **release** with the EXE attached.
 - The workflow can also be started by hand: **Actions > Build EXE > Run workflow**.
 
 Before building, the workflow checks that `exe_version` in the script and `FileVersion` in `Customer_Platform_Health_Check_version_info.txt` are the same. After building, it starts the EXE in an empty folder and checks that it ends with exit code `3` (settings file missing).
+
+Dependencies are pinned in `requirements.txt` (`requirements-dev.txt` adds pytest). Dependabot (`.github/dependabot.yml`) opens a pull request every month to update them and the GitHub Actions; the workflow runs on it.
+
+To run the tests locally: `pip install -r requirements-dev.txt` then `python -m pytest tests`.
 
 To release a new version:
 1. Update `exe_version` in `Customer_Platform_Health_Check.py` and the four version fields in `Customer_Platform_Health_Check_version_info.txt`.
@@ -169,6 +190,8 @@ The EXE is written to `dist\Customer_Platform_Health_Check.exe`.
 The EXE is not stored in the repository. Download it from the [Releases](../../releases) page (or from the artifacts of a **Build EXE** run in the **Actions** tab).
 
 Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler using Customer_Platform_Health_Check.xml file.
+
+Task Scheduler expects this file in UTF-16. Git stores it in UTF-8 (so that its changes are readable on GitHub) and writes it back in UTF-16 when the repository is cloned or downloaded with **Code > Download ZIP**. Do not use the **Raw** button of GitHub to download it: that gives the UTF-8 version, which Task Scheduler may refuse.
 How to fill Customer_Platform_Health_Check.xml file ? 
 
 ### Example HTML report
@@ -200,9 +223,13 @@ Every status starts with `OK`, `WARN`, `KO`, `ERR` or `N/A`. The last column giv
 | License Key in Console | `WARN - Expiration date of the license key is unknown` | The console returned no expiration date | Check the license in the console | | 1 |
 | License Key in Console | `KO - License key is not set` | | Update the license key in the console | | 2 |
 | License Key in Console | `KO - License key has expired on <date>` | | Update the license key in the console | | 2 |
-| License Key in Console | `KO - Imaging Console Initial configuration is not done` | No license key registered in the console: every application will then show `KO - License key is not set` in CSS | | | 2 |
+| License Key in Console | `KO - Imaging Console Initial configuration is not done (HTTP status <code>)` | No license key registered in the console: every application will then show `KO - License key is not set` in CSS | | | 2 |
 | License Key in Console | `ERR` | Most probable case: the console service is not running or does not answer | Check the console services on the VM | | 3 |
 | Application Name | `N/A` | No application declared | | | 0 |
+| Imaging settings in Console | `OK` | The imaging settings are set (and, in `"validate"` mode, accepted by the console) | None | | 0 |
+| Imaging settings in Console | `KO - Imaging settings are not set` | The imaging settings of the console are empty | Set the imaging URL and API key in the console | | 2 |
+| Imaging settings in Console | `KO - status code <code> <reason>` | The console could not be read, or (in `"validate"` mode) refused the settings | Check the imaging settings in the console | | 2 |
+| Imaging settings in Console | `N/A for AIP Console Version-1.X` | Check not applicable | None | | 0 |
 
 ### Exit codes
 The EXE ends with an exit code that sums up the report, so that Windows Task Scheduler ("Last Run Result") or a monitoring tool can detect a problem without opening the HTML file:

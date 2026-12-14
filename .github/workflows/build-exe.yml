@@ -1,6 +1,6 @@
 name: Build EXE
 
-# Builds Customer_Platform_Health_Check.exe on Windows with PyInstaller.
+# Runs the tests, then builds Customer_Platform_Health_Check.exe on Windows with PyInstaller.
 # - On every push that changes the script or its build files: the EXE is available
 #   as an artifact of the run (Actions tab > run > Artifacts).
 # - On a tag such as v1.0.0.6: the EXE is also attached to a GitHub release.
@@ -15,6 +15,8 @@ on:
       - 'Customer_Platform_Health_Check.spec'
       - 'Customer_Platform_Health_Check_version_info.txt'
       - 'requirements.txt'
+      - 'requirements-dev.txt'
+      - 'tests/**'
       - '.github/workflows/build-exe.yml'
   workflow_dispatch:
 
@@ -37,7 +39,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Run the tests
+        run: python -m pytest -q tests
 
       # The version is written in the script (exe_version) and in the Windows
       # version resource; the build fails if they differ.
