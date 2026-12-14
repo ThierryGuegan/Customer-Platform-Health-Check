@@ -395,4 +395,4 @@ Contributions are welcome! Please open an issue or submit a pull request with yo
 
 ### Support
 
-If you encounter any issues or have questions, please contact s.p@castsoftware.com or t.guegan@castsoftware.com
+If you encounter any issues or have questions, please contact t.guegan@castsoftware.com
