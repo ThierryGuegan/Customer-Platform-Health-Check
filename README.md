@@ -155,7 +155,34 @@ How to fill Customer_Platform_Health_Check.xml file ?
 ### Example HTML file.
 ![image](https://github.com/user-attachments/assets/5832d0c5-5871-4105-a566-0d0a557650d4)
 
-### All possible return code from Customer_Platform_Health_Check 
+This screenshot comes from an older version (1.0.0.1). The current report shows a **LICENSE ALERT** banner when needed, then a general status table (CSS, disk space, console license, dashboard, imaging) and a table with the license status of each application.
+
+### Report statuses and actions
+Every status starts with `OK`, `WARN`, `KO`, `ERR` or `N/A`. The last column gives the exit code it leads to (see [Exit codes](#exit-codes)).
+
+| Check | Status | Explanation | Action to be taken | Who (RACI) | Exit code |
+|---|---|---|---|---|---|
+| CSS Status | `OK (...)` (followed by the PostgreSQL version) | | None | | 0 |
+| CSS Status | `KO - the database is not accepting connection` | | Possibly restart the CSS service | | 2 |
+| License Key in CSS | `OK - License key expires on <date> (<n> days left)` | | None | | 0 |
+| License Key in CSS | `WARN - License key expires on <date> (<n> days left, alert threshold: <warnDays> days)` | Fewer than `warnDays` days left | Inform the PM that the key has to be updated | | 1 |
+| License Key in CSS | `WARN - License key expires today (<date>, valid until the end of the day)` | Last valid day | Inform the PM that the key has to be updated | | 1 |
+| License Key in CSS | `WARN - Expiration date not found in the license key` | The key has no readable `YYYYMMDD` date | Check the key | | 1 |
+| License Key in CSS | `KO - License key has expired on <date>` | | Update the license key in the console | | 2 |
+| License Key in CSS | `KO - License key is not set` | Most probable case: the application has been declared but no deep analysis has been done | Check the point | | 2 |
+| License Key in CSS | `KO - Not able to get local schema` | The local schema of the application could not be read from the console | Check the application in the console | | 2 |
+| License Key in CSS | `ERR` | Default case, if an error appears and fits no other case | Connect to the console to check; see the log file | | 3 |
+| License Key in Console | `OK - License key expires on <date> (<n> days left)` | | None | | 0 |
+| License Key in Console | `WARN - License key expires on <date> (<n> days left, alert threshold: <warnDays> days)` | Fewer than `warnDays` days left | Inform the PM that the key has to be updated | | 1 |
+| License Key in Console | `WARN - License key expires today (<date>, valid until the end of the day)` | Last valid day | Inform the PM that the key has to be updated | | 1 |
+| License Key in Console | `WARN - Expiration date of the license key is unknown` | The console returned no expiration date | Check the license in the console | | 1 |
+| License Key in Console | `KO - License key is not set` | | Update the license key in the console | | 2 |
+| License Key in Console | `KO - License key has expired on <date>` | | Update the license key in the console | | 2 |
+| License Key in Console | `KO - Imaging Console Initial configuration is not done` | No license key registered in the console: every application will then show `KO - License key is not set` in CSS | | | 2 |
+| License Key in Console | `ERR` | Most probable case: the console service is not running or does not answer | Check the console services on the VM | | 3 |
+| Application Name | `N/A` | No application declared | | | 0 |
+
+### Exit codes
 The EXE ends with an exit code that sums up the report, so that Windows Task Scheduler ("Last Run Result") or a monitoring tool can detect a problem without opening the HTML file:
 
 | Exit code | Meaning |
@@ -168,8 +195,6 @@ The EXE ends with an exit code that sums up the report, so that Windows Task Sch
 When several levels are present, the most severe wins in this order: `KO`, then `ERR`, then `WARN`. The exit code is also written at the end of the log file.
 
 Every HTTP call to the AIP Console and the dashboard stops after 5 seconds without connection or 30 seconds without answer, and the check is then reported as `ERR`.
-
-![image](https://github.com/user-attachments/assets/eb4b2891-a835-49f2-bb17-e822a3ec7dad)
 
 ### Contributing
 
