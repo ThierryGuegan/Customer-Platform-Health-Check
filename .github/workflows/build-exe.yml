@@ -4,10 +4,12 @@ name: Build EXE
 # - On every pull request, and on every push to main that changes the script or its
 #   build files: the EXE is available as an artifact of the run (Actions tab > run >
 #   Artifacts). Its "build" check is required to merge into main.
-# - On a tag such as v1.0.0.8: the EXE is also attached to a GitHub release.
 # - It can also be started by hand from the Actions tab (Run workflow), and it is
-#   called by the "Release" workflow.
+#   called by the "Release" and "Release on tag" workflows, which publish the release.
 # The version comes from the VERSION file only.
+#
+# Keep every job of this workflow read-only: a workflow that calls it with read-only
+# permissions cannot start when one of its jobs asks for more, even a skipped one.
 
 on:
   # Every pull request runs the build, whatever it changes, so that the required
@@ -15,7 +17,6 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
     paths:
       - 'VERSION'
       - 'Customer_Platform_Health_Check.py'
@@ -129,28 +130,3 @@ jobs:
           name: Customer_Platform_Health_Check
           path: dist/Customer_Platform_Health_Check.exe
           if-no-files-found: error
-
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: Customer_Platform_Health_Check
-          path: dist
-      # The section of CHANGELOG.md for this version is the text of the release;
-      # without one, GitHub writes the list of merged pull requests.
-      - name: Create the release with the EXE
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if python3 .github/scripts/changelog_section.py "${GITHUB_REF_NAME#v}" > release_notes.md; then
-            notes=(--notes-file release_notes.md)
-          else
-            notes=(--generate-notes)
-          fi
-          gh release create "$GITHUB_REF_NAME" dist/Customer_Platform_Health_Check.exe --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" "${notes[@]}"
