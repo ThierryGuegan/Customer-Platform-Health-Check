@@ -4,6 +4,11 @@ Each version lists first what to check **before upgrading**, then the changes. W
 
 The section of a version is used as the text of its GitHub release.
 
+## Unreleased
+
+### Added
+- `--check-config` checks every setting: missing required settings, wrong types (such as `"false"` in quotes, read as *true*), values that are not allowed and numbers out of range are reported as `ERR`; unknown names (with the closest valid name), numbers written as text and URLs without a final `/` are reported as `WARN`. Its exit code is `0`, `1` (warnings only) or `3`. A normal run writes the same messages at the start of its log.
+
 ## 1.0.0.8
 
 ### Before upgrading

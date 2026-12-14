@@ -7,6 +7,7 @@ import json
 import re
 import logging
 import argparse
+import difflib
 import smtplib
 import socket
 import ssl
@@ -1043,10 +1044,140 @@ def make_platform(data):
     )
 
 
+# Description of every setting, used by validate_settings(). Each entry gives the type
+# ("object", "str", "int", "number", "bool" or "list"), whether it is required, and
+# optional constraints: min / max, choices, items (type of list items), url (must end
+# with "/"), email (list of e-mail addresses).
+SETTINGS_SCHEMA = {
+    "css": {"type": "object", "required": True, "fields": {
+        "database": {"type": "str", "required": True},
+        "user": {"type": "str", "required": True},
+        "password": {"type": "str", "required": True},
+        "host": {"type": "str", "required": True},
+        "port": {"type": "int", "required": True, "min": 1, "max": 65535},
+    }},
+    "console": {"type": "object", "required": True, "fields": {
+        "restURL": {"type": "str", "required": True, "url": True},
+        "standalone_version": {"type": "object", "required": True, "fields": {
+            "user": {"type": "str", "required": True},
+            "password": {"type": "str", "required": True},
+        }},
+        "enterprise_version": {"type": "object", "required": True, "fields": {
+            "api_key": {"type": "str", "required": True},
+        }},
+    }},
+    "dashboard_url": {"type": "str", "required": True, "url": True},
+    "warnDays": {"type": "int", "required": True, "min": 1},
+    "html_file_path": {"type": "str", "required": True},
+    "retention_days": {"type": "int", "min": 0},
+    "sync_css_license_keys": {"type": "bool"},
+    "imaging_check_mode": {"type": "str", "choices": ["read", "validate"]},
+    "disk_space": {"type": "object", "fields": {
+        "warn_percent": {"type": "number", "min": 0, "max": 100},
+        "ko_percent": {"type": "number", "min": 0, "max": 100},
+        "min_free_gb": {"type": "number", "min": 0},
+    }},
+    "stale_analysis_days": {"type": "int", "min": 0},
+    "certificate_warn_days": {"type": "int", "min": 0},
+    "windows_services": {"type": "list", "items": "str"},
+    "notifications": {"type": "object", "fields": {
+        "enabled": {"type": "bool"},
+        "levels": {"type": "list", "items": "str", "choices": ["WARN", "KO", "ERR"]},
+        "repeat_hours": {"type": "number", "min": 0},
+        "email": {"type": "object", "fields": {
+            "smtp_host": {"type": "str"},
+            "smtp_port": {"type": "int", "min": 1, "max": 65535},
+            "security": {"type": "str", "choices": ["starttls", "ssl", "none"]},
+            "user": {"type": "str"},
+            "password": {"type": "str"},
+            "from": {"type": "str"},
+            "to": {"type": "list", "items": "str", "email": True},
+        }},
+        "webhook_url": {"type": "str"},
+    }},
+}
+
+TYPE_NAMES = {"object": "an object { ... }", "str": "a text in quotes", "int": "a whole number",
+              "number": "a number", "bool": "true or false (without quotes)", "list": "a list [ ... ]"}
+
+
+def _has_type(value, expected):
+    if expected == "object":
+        return isinstance(value, dict)
+    if expected == "str":
+        return isinstance(value, str)
+    if expected == "int":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected == "bool":
+        return isinstance(value, bool)
+    if expected == "list":
+        return isinstance(value, list)
+    return True
+
+
+def _check_setting(value, spec, path, errors, warnings):
+    expected = spec["type"]
+    if not _has_type(value, expected):
+        # A number written as text ("2284") still works, because the code converts it.
+        if expected in ("int", "number") and isinstance(value, str) and re.fullmatch(r"\s*-?\d+(\.\d+)?\s*", value):
+            warnings.append(f"{path}: written as a text (\"{value}\"); write it as a number, without quotes")
+            value = float(value) if expected == "number" else int(float(value))
+        else:
+            errors.append(f"{path}: must be {TYPE_NAMES[expected]}, found {json.dumps(value)}")
+            return
+    if expected == "object":
+        fields = spec.get("fields", {})
+        for name in value:
+            if name not in fields:
+                close = difflib.get_close_matches(name, list(fields), n=1)
+                hint = f" (did you mean \"{close[0]}\"?)" if close else ""
+                warnings.append(f"{path}.{name}: unknown setting, it is ignored{hint}".lstrip("."))
+        for name, sub_spec in fields.items():
+            sub_path = f"{path}.{name}" if path else name
+            if name in value:
+                _check_setting(value[name], sub_spec, sub_path, errors, warnings)
+            elif sub_spec.get("required"):
+                errors.append(f"{sub_path}: required setting is missing")
+        return
+    if "min" in spec and value < spec["min"]:
+        errors.append(f"{path}: must be {spec['min']} or more, found {value}")
+    if "max" in spec and value > spec["max"]:
+        errors.append(f"{path}: must be {spec['max']} or less, found {value}")
+    if expected == "list":
+        for index, item in enumerate(value):
+            if spec.get("items") and not _has_type(item, spec["items"]):
+                errors.append(f"{path}[{index}]: must be {TYPE_NAMES[spec['items']]}, found {json.dumps(item)}")
+            elif "choices" in spec and item not in spec["choices"]:
+                errors.append(f"{path}[{index}]: must be one of {', '.join(spec['choices'])}, found {json.dumps(item)}")
+            elif spec.get("email") and "@" not in item:
+                warnings.append(f"{path}[{index}]: \"{item}\" does not look like an e-mail address")
+    elif "choices" in spec and value not in spec["choices"]:
+        errors.append(f"{path}: must be one of {', '.join(json.dumps(c) for c in spec['choices'])}, found {json.dumps(value)}")
+    if spec.get("url") and value and not value.endswith("/"):
+        warnings.append(f"{path}: should end with \"/\" (\"{value}/\"), the addresses of the checks are added after it")
+
+
+def validate_settings(data):
+    # Checks the settings against SETTINGS_SCHEMA. Returns (errors, warnings), two lists of
+    # messages that start with the path of the setting. An error is a setting that cannot
+    # work (missing, wrong type, value not allowed); a warning is a setting that is probably
+    # wrong (unknown name, number written as text, URL without a final "/").
+    errors, warnings = [], []
+    _check_setting(data, {"type": "object", "fields": SETTINGS_SCHEMA}, "", errors, warnings)
+    disk = data.get("disk_space") if isinstance(data, dict) else None
+    if isinstance(disk, dict):
+        warn, ko = disk.get("warn_percent", 10), disk.get("ko_percent", 5)
+        if _has_type(warn, "number") and _has_type(ko, "number") and ko > warn:
+            warnings.append(f"disk_space: ko_percent ({ko}) is higher than warn_percent ({warn}), so a drive goes straight to KO")
+    return errors, warnings
+
+
 def check_config(settings_path):
-    # --check-config: shows which settings and secrets are used, without running the checks.
-    # Returns 0 when the configuration looks usable, 3 otherwise.
-    problems = []
+    # --check-config: checks the settings and shows which settings and secrets are used,
+    # without running the checks. Returns 0 when everything looks right, 1 when there are
+    # only warnings, 3 when a setting cannot work.
     print(f"Customer_Platform_Health_Check version {read_version()}")
     print(f"Settings file: {settings_path}")
     try:
@@ -1054,24 +1185,35 @@ def check_config(settings_path):
     except Exception as e:
         print(f"  ERR - the settings file could not be read: {e}")
         return EXIT_ERR
+    errors, warnings = validate_settings(data)
+    print("Settings check:")
+    for message in errors:
+        print(f"  ERR - {message}")
+    for message in warnings:
+        print(f"  WARN - {message}")
+    if not errors and not warnings:
+        print("  OK - every setting is valid")
+
     try:
         print(f"CSS: {data['css']['host']}:{data['css']['port']} database {data['css']['database']} user {data['css']['user']}")
         print(f"Console: {data['console']['restURL']}")
         print(f"Dashboard: {data['dashboard_url']}")
         output = data['html_file_path']
-    except KeyError as e:
-        print(f"  ERR - missing setting: {e}")
+    except (KeyError, TypeError):
+        # Already reported by the settings check.
         return EXIT_ERR
-    writable = os.path.isdir(output) and os.access(output, os.W_OK)
+    writable = isinstance(output, str) and os.path.isdir(output) and os.access(output, os.W_OK)
     print(f"Reports and logs folder: {output} ({'writable' if writable else 'NOT WRITABLE OR MISSING'})")
     if not writable:
-        problems.append("output folder")
-    notifications = data.get('notifications', {})
-    email = notifications.get('email') or {}
+        errors.append("output folder")
+        print(f"  ERR - the reports and logs folder {output} does not exist or cannot be written")
+    notifications = data.get('notifications') if isinstance(data.get('notifications'), dict) else {}
+    email = notifications.get('email') if isinstance(notifications.get('email'), dict) else {}
+    console = data['console'] if isinstance(data['console'], dict) else {}
     secrets = [
         ("css_password", data['css'].get('password')),
-        ("console_password", data['console'].get('standalone_version', {}).get('password')),
-        ("console_api_key", data['console'].get('enterprise_version', {}).get('api_key')),
+        ("console_password", (console.get('standalone_version') or {}).get('password')),
+        ("console_api_key", (console.get('enterprise_version') or {}).get('api_key')),
         ("smtp_password", email.get('password')),
         ("webhook_url", notifications.get('webhook_url')),
     ]
@@ -1080,16 +1222,17 @@ def check_config(settings_path):
         print(f"  {name}: {get_secret_with_source(name, settings_value)[1]}")
     channels = []
     if email.get('smtp_host') and email.get('to'):
-        channels.append(f"e-mail to {', '.join(email['to'])} via {email['smtp_host']}")
+        channels.append(f"e-mail to {', '.join(map(str, email['to']))} via {email['smtp_host']}")
     if get_secret('webhook_url', notifications.get('webhook_url')):
         channels.append("webhook")
     state = "enabled" if notifications.get('enabled') else "disabled"
     print(f"Notifications: {state}, channels: {', '.join(channels) or 'none'}")
     if notifications.get('enabled') and not channels:
-        problems.append("notifications enabled without any channel")
-    for problem in problems:
-        print(f"  ERR - {problem}")
-    return EXIT_ERR if problems else EXIT_OK
+        errors.append("notifications enabled without any channel")
+        print("  ERR - notifications enabled without any channel")
+    if errors:
+        return EXIT_ERR
+    return EXIT_WARN if warnings else EXIT_OK
 
 
 def test_notification(settings_path):
@@ -1157,6 +1300,11 @@ def main(argv=None):
         version = read_version()
         exe_version = f'Version-{version}'
         logging.info(f'Customer_Platform_Health_Check {exe_version} - settings file: {settings_path}')
+        setting_errors, setting_warnings = validate_settings(data)
+        for message in setting_errors:
+            logging.error(f"settings :- ERR - {message}")
+        for message in setting_warnings:
+            logging.warning(f"settings :- WARN - {message}")
 
         platform_obj = make_platform(data)
         current_date_time = datetime.now()

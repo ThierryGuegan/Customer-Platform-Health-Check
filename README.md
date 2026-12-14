@@ -239,11 +239,17 @@ Run the EXE without options to perform the health check (this is what the schedu
 | Option | What it does |
 |---|---|
 | `--version` | Prints the version. |
-| `--check-config` | Shows the settings file used, the CSS, console and dashboard addresses, whether the reports folder is writable, where each password or key comes from (environment variable, Credential Manager, settings file or not set; values are never shown) and the notification channels. Exit code `0` when it looks usable, `3` otherwise. |
+| `--check-config` | Checks every setting (see below), then shows the settings file used, the CSS, console and dashboard addresses, whether the reports folder is writable, where each password or key comes from (environment variable, Credential Manager, settings file or not set; values are never shown) and the notification channels. Exit code `0` when everything is right, `1` when there are only warnings, `3` when a setting cannot work. |
 | `--test-notification` | Sends a test e-mail and/or webhook message on the configured channels and prints the result of each one. |
 | `--settings <path>` | Uses this settings file instead of the one next to the EXE. |
 
 For example: `Customer_Platform_Health_Check.exe --check-config`.
+
+The settings check reports:
+- **ERR**, a setting that cannot work: a required setting that is missing, a wrong type (for example `"false"` in quotes instead of `false`, which would be read as *true*), a value that is not allowed (`"imaging_check_mode": "Read"`), a number out of range.
+- **WARN**, a setting that is probably wrong: an unknown name, which is ignored (with the closest valid name, for example `retention_day` → `retention_days`), a number written as text, a console or dashboard URL without a final `/`, an e-mail address without `@`, `disk_space.ko_percent` higher than `warn_percent`.
+
+A normal run writes the same messages at the start of its log.
 
 ### Validate on a new platform
 Some behaviors depend on the CAST version and can only be confirmed on a real platform. After installing a new version, check once:
