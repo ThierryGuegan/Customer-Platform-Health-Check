@@ -45,11 +45,16 @@ jobs:
         run: python -m pytest -q tests
 
       # The version is written in the script (exe_version) and in the Windows
-      # version resource; the build fails if they differ.
+      # version resource; the build fails if they differ. On a release tag, the tag
+      # must also be "v" + that version (v1.0.0.7 for Version-1.0.0.7), so that a tag
+      # put on the wrong commit cannot publish an EXE with another version.
       - name: Check that the versions match
         shell: python
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          import re, sys
+          import os, re, sys
           script = open('Customer_Platform_Health_Check.py', encoding='utf-8').read()
           info = open('Customer_Platform_Health_Check_version_info.txt', encoding='utf-8').read()
           script_version = re.search(r"exe_version = 'Version-([\d.]+)'", script).group(1)
@@ -57,6 +62,12 @@ jobs:
           print(f'script: {script_version} / version_info: {file_version}')
           if script_version != file_version:
               sys.exit('exe_version in the script and FileVersion in the version_info file differ')
+          if os.environ['REF_TYPE'] == 'tag':
+              tag = os.environ['REF_NAME']
+              print(f'tag: {tag}')
+              if tag != f'v{script_version}':
+                  sys.exit(f'the tag {tag} does not match the version of this commit (v{script_version}): '
+                           'delete the tag and put it on the commit that has this version')
 
       - name: Build the EXE
         run: pyinstaller Customer_Platform_Health_Check.spec --noconfirm --clean
