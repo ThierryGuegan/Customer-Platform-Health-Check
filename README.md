@@ -169,7 +169,7 @@ The EXE is built automatically on Windows by the GitHub Actions workflow [`.gith
 - **A tag** such as `v1.0.0.8` also creates a GitHub **release** with the EXE attached.
 - The workflow can also be started by hand: **Actions > Build EXE > Run workflow**.
 
-Before building, the workflow checks that `exe_version` in the script and `FileVersion` in `Customer_Platform_Health_Check_version_info.txt` are the same. After building, it starts the EXE in an empty folder and checks that it ends with exit code `3` (settings file missing).
+Before building, the workflow checks that `exe_version` in the script and `FileVersion` in `Customer_Platform_Health_Check_version_info.txt` are the same. On a tag, it also checks that the tag is `v` followed by that version (for example `v1.0.0.7` for `Version-1.0.0.7`): a tag put on a commit with another version fails the build and no release is created. After building, it starts the EXE in an empty folder and checks that it ends with exit code `3` (settings file missing).
 
 Dependencies are pinned in `requirements.txt` (`requirements-dev.txt` adds pytest). Dependabot (`.github/dependabot.yml`) opens a pull request every month to update them and the GitHub Actions; the workflow runs on it.
 
@@ -177,7 +177,7 @@ To run the tests locally: `pip install -r requirements-dev.txt` then `python -m 
 
 To release a new version:
 1. Update `exe_version` in `Customer_Platform_Health_Check.py` and the four version fields in `Customer_Platform_Health_Check_version_info.txt`.
-2. Merge into `main`, then create and push the tag: `git tag v1.0.0.8 && git push origin v1.0.0.8`.
+2. Merge into `main`, then create the tag on the merge commit of that version and push it: `git fetch origin && git tag v1.0.0.8 origin/main && git push origin v1.0.0.8`.
 
 To build it by hand on a Windows machine with Python 3.12:
 ```
