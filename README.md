@@ -68,7 +68,7 @@ Retrieves the License Key from the console.
 Fetches the list of applications along with their details from the console.
 
 **5. Updating License Keys:**
-Updates the License Key for each application in the CSS database table (sys_licenses).
+Updates the License Key for each application in the CSS database table (sys_licenses). This is skipped when no key could be read from the console (console not reachable, error or no key set), so the keys already stored in the CSS are kept.
 
 **6. Health Checks:**
 Performs various health checks, including:
@@ -152,11 +152,52 @@ How to build Customer_Platform_Health_Check.exe ?
 Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler using Customer_Platform_Health_Check.xml file.
 How to fill Customer_Platform_Health_Check.xml file ? 
 
-### Example HTML file.
-![image](https://github.com/user-attachments/assets/5832d0c5-5871-4105-a566-0d0a557650d4)
+### Example HTML report
+Example of a report generated with version 1.0.0.5 on 2026-12-14, with `warnDays` set to 30 and licenses that expire on 2026-12-31: the console license and two applications are in `WARN`, so they are also listed in the **LICENSE ALERT** banner, and `test` has been declared but not analyzed yet.
 
-### All possible return code from Customer_Platform_Health_Check 
-![image](https://github.com/user-attachments/assets/eb4b2891-a835-49f2-bb17-e822a3ec7dad)
+![Example HTML report](images/example_report.png)
+
+The exit code of this run is `1` (at least one `WARN`, no `KO` and no `ERR`).
+
+### Report statuses and actions
+Every status starts with `OK`, `WARN`, `KO`, `ERR` or `N/A`. The last column gives the exit code it leads to (see [Exit codes](#exit-codes)).
+
+| Check | Status | Explanation | Action to be taken | Who (RACI) | Exit code |
+|---|---|---|---|---|---|
+| CSS Status | `OK (...)` (followed by the PostgreSQL version) | | None | | 0 |
+| CSS Status | `KO - the database is not accepting connection` | | Possibly restart the CSS service | | 2 |
+| License Key in CSS | `OK - License key expires on <date> (<n> days left)` | | None | | 0 |
+| License Key in CSS | `WARN - License key expires on <date> (<n> days left, alert threshold: <warnDays> days)` | Fewer than `warnDays` days left | Inform the PM that the key has to be updated | | 1 |
+| License Key in CSS | `WARN - License key expires today (<date>, valid until the end of the day)` | Last valid day | Inform the PM that the key has to be updated | | 1 |
+| License Key in CSS | `WARN - Expiration date not found in the license key` | The key has no readable `YYYYMMDD` date | Check the key | | 1 |
+| License Key in CSS | `KO - License key has expired on <date>` | | Update the license key in the console | | 2 |
+| License Key in CSS | `KO - License key is not set` | Most probable case: the application has been declared but no deep analysis has been done | Check the point | | 2 |
+| License Key in CSS | `OK - Application declared but no analysis run` | The console answers but the application has no local schema yet: it has been declared but never analyzed | None | | 0 |
+| License Key in CSS | `KO - Not able to get local schema` | The console could not be read for this application (HTTP error, timeout...) | Check the console and the application | | 2 |
+| License Key in CSS | `ERR` | Default case, if an error appears and fits no other case | Connect to the console to check; see the log file | | 3 |
+| License Key in Console | `OK - License key expires on <date> (<n> days left)` | | None | | 0 |
+| License Key in Console | `WARN - License key expires on <date> (<n> days left, alert threshold: <warnDays> days)` | Fewer than `warnDays` days left | Inform the PM that the key has to be updated | | 1 |
+| License Key in Console | `WARN - License key expires today (<date>, valid until the end of the day)` | Last valid day | Inform the PM that the key has to be updated | | 1 |
+| License Key in Console | `WARN - Expiration date of the license key is unknown` | The console returned no expiration date | Check the license in the console | | 1 |
+| License Key in Console | `KO - License key is not set` | | Update the license key in the console | | 2 |
+| License Key in Console | `KO - License key has expired on <date>` | | Update the license key in the console | | 2 |
+| License Key in Console | `KO - Imaging Console Initial configuration is not done` | No license key registered in the console: every application will then show `KO - License key is not set` in CSS | | | 2 |
+| License Key in Console | `ERR` | Most probable case: the console service is not running or does not answer | Check the console services on the VM | | 3 |
+| Application Name | `N/A` | No application declared | | | 0 |
+
+### Exit codes
+The EXE ends with an exit code that sums up the report, so that Windows Task Scheduler ("Last Run Result") or a monitoring tool can detect a problem without opening the HTML file:
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Every check is `OK` (or `N/A`) |
+| `1` | At least one `WARN` (for example a license that expires soon), no `KO` and no `ERR` |
+| `2` | At least one `KO` (for example an expired license or the CSS not reachable) |
+| `3` | At least one check could not be run (`ERR`), or the report could not be generated (for example the settings file is missing) |
+
+When several levels are present, the most severe wins in this order: `KO`, then `ERR`, then `WARN`. The exit code is also written at the end of the log file.
+
+Every HTTP call to the AIP Console and the dashboard stops after 5 seconds without connection or 30 seconds without answer, and the check is then reported as `ERR`.
 
 ### Contributing
 
