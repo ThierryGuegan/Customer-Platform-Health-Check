@@ -1,0 +1,42 @@
+name: Release on tag
+
+# Publishes a release when a tag such as v1.0.0.8 is pushed by hand. The usual way is
+# the "Release" workflow, which creates the tag itself; this one is kept for tags
+# pushed from a clone. The build (called from build-exe.yml) fails when the tag does
+# not match the VERSION file of its commit, and then nothing is published.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-exe.yml
+    secrets: inherit
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Customer_Platform_Health_Check
+          path: dist
+      # The section of CHANGELOG.md for this version is the text of the release;
+      # without one, GitHub writes the list of merged pull requests.
+      - name: Create the release with the EXE
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if python3 .github/scripts/changelog_section.py "${GITHUB_REF_NAME#v}" > release_notes.md; then
+            notes=(--notes-file release_notes.md)
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/Customer_Platform_Health_Check.exe --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" "${notes[@]}"

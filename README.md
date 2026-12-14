@@ -280,7 +280,7 @@ The version is written only in the `VERSION` file (four numbers, for example `1.
 
 The **Release** workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) checks that this version has no release or tag yet and has its section in `CHANGELOG.md`, builds the EXE from the latest commit of `main`, then creates the tag `v<VERSION>` on that exact commit and the GitHub release with the EXE attached. The section of `CHANGELOG.md` is the text of the release. No tag has to be created by hand.
 
-Pushing a tag by hand still works: a tag `v<VERSION>` creates the release, and the build fails if the tag does not match the `VERSION` file of its commit.
+Pushing a tag by hand still works: the **Release on tag** workflow ([`.github/workflows/release-on-tag.yml`](.github/workflows/release-on-tag.yml)) builds the EXE for a tag `v<VERSION>` and creates the release; the build fails, and nothing is published, if the tag does not match the `VERSION` file of its commit.
 
 ### Code signing (optional)
 When the repository has the secrets `SIGNING_CERT_BASE64` (the `.pfx` code signing certificate, encoded in base64) and `SIGNING_CERT_PASSWORD`, the workflow signs the EXE with `signtool` and checks the signature. A signed EXE is less often blocked by antivirus software and Windows SmartScreen. The timestamp server is `http://timestamp.digicert.com`, or the repository variable `SIGNING_TIMESTAMP_URL` when it is set. Without these secrets, the EXE is built unsigned.
