@@ -275,10 +275,10 @@ The version is written only in the `VERSION` file (four numbers, for example `1.
 `main` only accepts changes through pull requests whose **build** check (the job of this workflow) has passed. To set it up, or to check it: **Settings > Branches > Branch protection rules** for `main`, with **Require status checks to pass before merging** and the check `build`. Repository administrators can still bypass it in an emergency.
 
 ### Release a new version
-1. Change the `VERSION` file in a pull request and merge it into `main`.
+1. In a pull request, change the `VERSION` file and add a `## <version>` section at the top of [`CHANGELOG.md`](CHANGELOG.md): what to check before upgrading, then the changes. The tests fail when the version has no section. Merge it into `main`.
 2. Run **Actions > Release > Run workflow** on `main`.
 
-The **Release** workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) checks that this version has no release or tag yet, builds the EXE from the latest commit of `main`, then creates the tag `v<VERSION>` on that exact commit and the GitHub release with the EXE attached. No tag has to be created by hand.
+The **Release** workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) checks that this version has no release or tag yet and has its section in `CHANGELOG.md`, builds the EXE from the latest commit of `main`, then creates the tag `v<VERSION>` on that exact commit and the GitHub release with the EXE attached. The section of `CHANGELOG.md` is the text of the release. No tag has to be created by hand.
 
 Pushing a tag by hand still works: a tag `v<VERSION>` creates the release, and the build fails if the tag does not match the `VERSION` file of its commit.
 
@@ -300,7 +300,7 @@ pyinstaller Customer_Platform_Health_Check.spec --noconfirm --clean
 The EXE is written to `dist\Customer_Platform_Health_Check.exe`.
 
 ### Deployment
-The EXE is not stored in the repository. Download it from the [Releases](../../releases) page (or from the artifacts of a **Build EXE** run in the **Actions** tab).
+The EXE is not stored in the repository. Download it from the [Releases](../../releases) page (or from the artifacts of a **Build EXE** run in the **Actions** tab). Before upgrading an existing installation, read the **Before upgrading** points of every version since the installed one in [`CHANGELOG.md`](CHANGELOG.md).
 
 Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler using Customer_Platform_Health_Check.xml file.
 

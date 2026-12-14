@@ -1,0 +1,69 @@
+# Changelog
+
+Each version lists first what to check **before upgrading**, then the changes. When you skip versions (for example from 1.0.0.5 to 1.0.0.8), read every section in between: their "Before upgrading" points add up.
+
+The section of a version is used as the text of its GitHub release.
+
+## 1.0.0.8
+
+### Before upgrading
+- **Settings file location.** The settings file is now read from the folder of the EXE first, then from the current folder as before. The scheduled task delivered until now has no **Start in** folder, so Windows started the EXE in `C:\Windows\System32`, and that is where earlier versions read the settings from. Copy `Customer_Platform_Health_Check_Settings.json` next to the EXE. `Customer_Platform_Health_Check.exe --check-config` shows which file is used.
+- **Console program.** The EXE is now a console program, so that its new command line options can print their result. A scheduled task set to **Run whether user is logged on or not** shows no window. A task set to **Run only when user is logged on** shows a console window during each run.
+- **Scheduled task file.** `Customer_Platform_Health_Check.xml` changed: a run is stopped after 1 hour (it was 72 hours, which could block every hourly run for three days), a run missed while the server was off is started as soon as possible, and the file no longer contains the account of the machine it was exported from. Existing tasks keep working; re-import the file, or change **Settings > Stop the task if it runs longer than** to 1 hour, to get the new limits.
+- **Console certificate.** When the console URL starts with `https://`, the report gets a **Console certificate** column, on by default: `WARN` when the certificate expires within 30 days (`certificate_warn_days`), `KO` when it has expired. With an `http://` URL nothing changes.
+- **Nothing else changes by default.** Notifications, the other new checks (last analysis, Windows services) and secrets outside the settings file are all off until they are configured.
+
+### Added
+- **Notifications** by e-mail (SMTP) and/or Teams/Slack webhook when the overall status becomes `WARN`, `KO` or `ERR`, every `repeat_hours` while it lasts, and once when it is back to `OK` (`notifications` setting).
+- **Overall status** and exit code at the top of the HTML report.
+- **JSON report**: `<hostname>_<date>_<time>.json` for each run, and `<hostname>_latest.json` at a fixed path for monitoring tools.
+- **Command line options**: `--version`, `--check-config`, `--test-notification`, `--settings <path>`.
+- **Passwords and keys** can be read from `CPHC_*` environment variables or from the Windows Credential Manager instead of the settings file.
+- **Optional checks**: date of the last snapshot of each application (`stale_analysis_days`), expiration of the console HTTPS certificate (`certificate_warn_days`), Windows services that must be running (`windows_services`).
+- **Disk thresholds** are settings (`disk_space`), with an optional minimum free space in GB; the report shows the free space in GB.
+
+### Changed
+- Schema names are quoted in SQL queries. Simple names are lowercased first, as PostgreSQL did before, so the same schemas are found.
+- The license and the version of the console are read once per run instead of twice.
+- Built with Python 3.13 and updated dependencies (adds `keyring`).
+- Clearer log messages; the logging starts before anything else, so no message is lost.
+
+### Removed
+- `update_css_details()`, which was never called.
+
+### Build and release
+- The version is kept only in the `VERSION` file.
+- New **Release** workflow: **Actions > Release > Run workflow** builds the EXE from `main`, creates the tag and publishes the release with the EXE. A tag pushed by hand must match `VERSION`.
+- Optional code signing of the EXE when the repository has a signing certificate.
+- The build runs on every pull request; its `build` check can be required to merge into `main`.
+
+## 1.0.0.7
+
+### Before upgrading
+- **License keys are no longer copied into the CSS.** Until 1.0.0.6, each run replaced the license key of every analyzed application by the key of the console. This now happens only with `"sync_css_license_keys": true`. Without it, the **License Key in CSS** column shows the key really stored for each application, and an application whose key was never copied shows `KO - License key is not set`.
+- **The imaging check only reads the settings.** Until 1.0.0.6, it sent the imaging settings back to the console (`PUT`). Set `"imaging_check_mode": "validate"` to keep that behavior.
+- **Old reports and logs are deleted.** Reports and logs older than 30 days are deleted from `html_file_path` at each run. Set `retention_days` to change it, or `0` to keep every file.
+
+### Changed
+- HDED check: `ERR` instead of a crash when no HDED service exists.
+- Console license check: the HTTP status code is tested and shown in the `KO` status.
+- Fixes: the real PostgreSQL error is logged, one line per drive in the disk space cell, closed HTML tags.
+- 42 automated tests, run before each build; dependencies updated, with Dependabot.
+- The EXE and `__pycache__` are no longer stored in the repository: download the EXE from the Releases page.
+
+## 1.0.0.6
+
+### Before upgrading
+- **Exit codes.** The EXE now ends with exit code `0` (OK), `1` (WARN), `2` (KO) or `3` (ERR). Task Scheduler shows a run as failed as soon as a status is not `OK`, a `WARN` included.
+- **Alert threshold.** `warnDays` is now 30 in the example settings file. Existing settings files keep their value: set it to 30 for licenses renewed every year.
+
+### Added
+- **License expiry alert**: the expiration date and the days left are shown for every license, and a **LICENSE ALERT** banner lists the licenses that expire soon, have expired, are not set or have no readable date.
+- Applications declared but never analyzed are reported as `OK - Application declared but no analysis run`.
+
+### Changed
+- The license key copied into the CSS is never replaced by an empty value when the console does not answer.
+- Every HTTP call stops after 5 seconds without connection or 30 seconds without answer.
+- A license stays valid until the end of its expiration day.
+- The expiration date is read from the structure of the license key (`CAST_PS:1;EFP:20261231:...`).
+- The EXE is built by GitHub Actions and attached to the GitHub release.
