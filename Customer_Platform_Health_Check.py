@@ -230,6 +230,20 @@ class Platform():
 
         return remaining_days
 
+    def license_expiry_status(self, caller, date_string):
+        # Builds the report status from the expiration date ("YYYY-MM-DD").
+        # The expiration date and the remaining days are always shown, so that the
+        # report and the log give the same information.
+        remaining_days = self.calculate_remaining_days(date_string)
+        if remaining_days <= 0:
+            status = f'KO - License key has expired on {date_string}'
+        elif remaining_days < self.warnDays:
+            status = f'WARN - License key expires on {date_string} ({remaining_days} days left, alert threshold: {self.warnDays} days)'
+        else:
+            status = f'OK - License key expires on {date_string} ({remaining_days} days left)'
+        logging.info(f'{caller}() :- {status}')
+        return status
+
     def check_the_license_key_in_css(self, app_local_schema):
         try:
             # Establish a connection to the PostgreSQL server
@@ -250,35 +264,22 @@ class Platform():
             cursor.execute(f"select * from {app_local_schema}.sys_licenses")
             # Fetch the result
             result = cursor.fetchone()
-            if result is None:
-                logging.info("check_the_license_key_in_css() :- KO - at the date of the check the license key is not set.")
-                # print('KO at the date of the check the license key has expired or is not set.')
-                return 'KO - License key is not set'
-            elif len(result[1]) > 0:
-                # logging.info("License Key:"+ str(result[1]))
-                # print("License Key:", result[1])
-
-                expiry_date_pattern = '(\\d{8})'
-                expiry_date = re.findall(expiry_date_pattern, result[1])
-                if len(expiry_date) > 0: 
-                    date_string = expiry_date[0][:4]+'-'+expiry_date[0][4:6]+'-'+expiry_date[0][6:]
-                    remaining_days = self.calculate_remaining_days(date_string)
-                    if remaining_days <= 0:
-                        logging.info("check_the_license_key_in_css() :- KO - at the date of the check the license key has expired.")
-                        return 'KO - License key has expired'
-                    elif remaining_days < self.warnDays:
-                        logging.info(f'check_the_license_key_in_css() :- WARN - the license key is about to expire in less than {remaining_days} calendar days.')
-                        # print('OK the license is valid at the date of the check.') 
-                        # print(f'WARN the license key is about to expire in less than {remaining_days} calendar days.')
-                        return f'WARN (expires in less than {remaining_days} days.)'
-                    else:
-                        logging.info("check_the_license_key_in_css() :- OK - the license is valid at the date of the check.")
-                        # print('OK the license is valid at the date of the check.')
-                        return 'OK'
-
             # Close the cursor and connection
             cursor.close()
             connection.close()
+
+            if result is None or not result[1]:
+                logging.info("check_the_license_key_in_css() :- KO - at the date of the check the license key is not set.")
+                return 'KO - License key is not set'
+
+            expiry_date_pattern = '(\\d{8})'
+            expiry_date = re.findall(expiry_date_pattern, result[1])
+            if len(expiry_date) > 0:
+                date_string = expiry_date[0][:4]+'-'+expiry_date[0][4:6]+'-'+expiry_date[0][6:]
+                return self.license_expiry_status('check_the_license_key_in_css', date_string)
+
+            logging.info("check_the_license_key_in_css() :- WARN - the expiration date could not be read from the license key.")
+            return 'WARN - Expiration date not found in the license key'
         except Exception as e:
             logging.error("check_the_license_key_in_css() :- ERR - some error occurred that prevented to get the status -> "+str(e))
             if app_local_schema is None:
@@ -310,20 +311,7 @@ class Platform():
                 # logging.info("check_the_license_key_in_console() :- Expiry Date:" + str(license_key_details["expirationDate"]))
                 # print("Expiry Date:", license_key_details["expirationDate"])
 
-                remaining_days = self.calculate_remaining_days(license_key_details["expirationDate"])
-                if remaining_days <= 0:
-                    logging.info("check_the_license_key_in_console() :- KO - at the date of the check the license key has expired.")
-                    return 'KO - License key has expired'
-                elif remaining_days < self.warnDays:
-                    logging.info('check_the_license_key_in_console() :- OK - the license is valid at the date of the check.')
-                    # print('OK the license is valid at the date of the check.')
-                    logging.info(f'check_the_license_key_in_console() :- WARN - the license key is about to expire in less than {remaining_days} calendar days.') 
-                    # print(f'WARN the license key is about to expire in less than {remaining_days} calendar days.')
-                    return f'WARN - (expires in less than {remaining_days} days.)'
-                else:
-                    logging.info("check_the_license_key_in_console() :- OK - the license is valid at the date of the check.")
-                    # print('OK the license is valid at the date of the check.')
-                    return 'OK'
+                return self.license_expiry_status('check_the_license_key_in_console', license_key_details["expirationDate"])
         except Exception as e:
             logging.error("check_the_license_key_in_console() :- ERR - some error occurred that prevented to get the status -> "+str(e))
             if str(e) == "cannot access local variable 'license_key_details' where it is not associated with a value":
@@ -496,8 +484,26 @@ class Platform():
                 
         table_html += f"<p> <b>Generated on:</b> {current_date_time} <b>Customer_Platform_Health_Check.exe: </b> {exe_version} </p> <br/>" 
         table_html += f"</p> <br/>"
+
+        # License alert banner: lists every license whose status is not OK
+        # (about to expire, expired, not set or unreadable).
+        license_col = data_general_status[0].index("License Key in Console")
+        license_alerts = []
+        for row in data_general_status[1:]:
+            if not str(row[license_col]).startswith("OK"):
+                license_alerts.append(f"Console: {row[license_col]}")
+        for row in data[1:]:
+            if not str(row[1]).startswith(("OK", "N/A")):
+                license_alerts.append(f"{row[0]}: {row[1]}")
+        if license_alerts:
+            table_html += "<div style='border:2px solid #E67E00; background-color:#FFF3E0; padding:8px; margin-bottom:12px;'>\n"
+            table_html += f"<p style='margin:0; color:#E67E00; font-weight:bold;'>LICENSE ALERT ({len(license_alerts)})</p>\n<ul style='margin:4px 0 0 0;'>\n"
+            for alert in license_alerts:
+                table_html += f"  <li>{alert}</li>\n"
+            table_html += "</ul>\n</div>\n"
+
         table_html += f"<table style='border:1px solid black; border-collapse: collapse;'>\n"  # Adding 'border' attribute to add borders
-      
+
         # Create table header
         header_row = data_general_status[0]
         table_html += "  <tr>\n"
@@ -510,7 +516,7 @@ class Platform():
             table_html += "  <tr>\n"
             for i in range(len(row)):
                 if row[i].startswith("WARN"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#FCD12A;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
+                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#E67E00; font-weight:bold;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
                 elif row[i].startswith("KO"):
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}<span style='color:black;'>{row[i][2:]}</span>\n  </td>"
                 elif row[i].startswith("ERR"):
@@ -538,7 +544,7 @@ class Platform():
                 if i == 0:
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse;'> {row[i]}</td>\n"
                 elif row[i].startswith("WARN"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#FCD12A;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
+                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#E67E00; font-weight:bold;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
                 elif row[i].startswith("KO"):
                     table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}<span style='color:black;'>{row[i][2:]}</span>\n  </td>"
                 elif row[i].startswith("ERR") or row[i].startswith("N/A"):
