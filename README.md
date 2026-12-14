@@ -153,30 +153,9 @@ Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler using Cu
 How to fill Customer_Platform_Health_Check.xml file ? 
 
 ### Example HTML report
-Example of a report generated on 2026-12-14 with `warnDays` set to 30, for licenses that expire on 2026-12-31. In the HTML file, `WARN` is shown in orange and `KO` / `ERR` in red.
+Example of a report generated with version 1.0.0.5 on 2026-12-14, with `warnDays` set to 30 and licenses that expire on 2026-12-31: the console license and two applications are in `WARN`, so they are also listed in the **LICENSE ALERT** banner, and `test` has been declared but not analyzed yet.
 
-**Hostname:** shplap
-
-**CSS Host:** localhost **Database:** postgres **Port:** 2284
-
-**Console rest URL:** http://localhost:8081/ **Dashboard URL:** http://localhost:8087/
-
-**Generated on:** 2026-12-14 08:30:12.418529 **Customer_Platform_Health_Check.exe:** Version-1.0.0.5
-
-> **LICENSE ALERT (3)**
-> - Console: WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)
-> - showcase: WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)
-> - Webgoat: WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)
-
-| CSS Status | DiskSpace in attached disk drives | License Key in Console | Engineering/Health Dashboard | Imaging settings in Console |
-|---|---|---|---|---|
-| OK ('PostgreSQL 14.10, compiled by Visual C++ build 1914, 64-bit',) | OK==> C:\\: OK - (45.2% free space remaining) D:\\: OK - (71.8% free space remaining) | **WARN** - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days) | OK | OK |
-
-| Application Name | License Key in CSS |
-|---|---|
-| showcase | **WARN** - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days) |
-| test | OK - Application declared but no analysis run |
-| Webgoat | **WARN** - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days) |
+![Example HTML report](images/example_report.png)
 
 The exit code of this run is `1` (at least one `WARN`, no `KO` and no `ERR`).
 
