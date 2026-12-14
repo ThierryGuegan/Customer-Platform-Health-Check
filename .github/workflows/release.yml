@@ -5,8 +5,9 @@ name: Release
 # configured, smoke test), then creates the tag v<VERSION> on that exact commit and
 # the GitHub release with the EXE attached. No tag has to be created by hand.
 #
-# To release a new version: change the VERSION file in a pull request, merge it,
-# then run this workflow.
+# To release a new version: change the VERSION file and add its section to
+# CHANGELOG.md in a pull request, merge it, then run this workflow. The section of
+# CHANGELOG.md for that version becomes the text of the release.
 
 on:
   workflow_dispatch:
@@ -41,6 +42,10 @@ jobs:
             echo "The tag v$version already exists without a release: delete it, or change the VERSION file."
             exit 1
           fi
+          if ! python3 .github/scripts/changelog_section.py "$version" > /dev/null; then
+            echo "CHANGELOG.md has no section '## $version': add the release notes first."
+            exit 1
+          fi
           echo "Releasing v$version from $GITHUB_SHA"
 
   build:
@@ -54,14 +59,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: Customer_Platform_Health_Check
+          path: dist
       - name: Create the tag and the release with the EXE
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          gh release create "v$VERSION" Customer_Platform_Health_Check.exe \
+          python3 .github/scripts/changelog_section.py "$VERSION" > release_notes.md
+          gh release create "v$VERSION" dist/Customer_Platform_Health_Check.exe \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "v$VERSION" --generate-notes
+            --title "v$VERSION" --notes-file release_notes.md

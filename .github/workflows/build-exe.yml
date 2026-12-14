@@ -25,6 +25,7 @@ on:
       - 'requirements-dev.txt'
       - 'tests/**'
       - '.github/workflows/build-exe.yml'
+      - '.github/scripts/**'
   workflow_dispatch:
   workflow_call:
     outputs:
@@ -136,10 +137,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: Customer_Platform_Health_Check
+          path: dist
+      # The section of CHANGELOG.md for this version is the text of the release;
+      # without one, GitHub writes the list of merged pull requests.
       - name: Create the release with the EXE
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Customer_Platform_Health_Check.exe --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          if python3 .github/scripts/changelog_section.py "${GITHUB_REF_NAME#v}" > release_notes.md; then
+            notes=(--notes-file release_notes.md)
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/Customer_Platform_Health_Check.exe --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" "${notes[@]}"
