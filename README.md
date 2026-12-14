@@ -3,7 +3,7 @@ This Customer_Platform_Health_Check.exe provides a health check utility for mana
 
 ### Features
 - **Database Connection Check**: Validates connectivity to a PostgreSQL database (CSS).
-- **License Key Validation**: Verifies license keys in both CSS and the AIP console.
+- **License Key Validation**: Verifies license keys in both CSS and the AIP console, shows their expiration date and raises an alert in the report when the expiration date is close.
 - **Disk Space Monitoring**: Ensures sufficient disk space for all the attached drives.
 - **Service Checks**: Monitors AIP Console version, services like HDED, and imaging status.
 - **HTML Report Generation**: Creates an HTML report summarizing health checks.
@@ -37,6 +37,8 @@ Example JSON Structure
 ```
 Update the Customer_Platform_Health_Check_Settings.json file with the appropriate database, console, and user configurations.
 
+`warnDays` is the license alert threshold: a license that expires in fewer than `warnDays` days is reported as `WARN`. The default is 30 days, suited to licenses renewed every year. The settings file is not overwritten when the EXE is updated, so change this value on each monitored machine.
+
 ### How It Works
 The Customer_Platform_Health_Check.exe follows these steps to perform its operations:
 
@@ -52,14 +54,14 @@ This file contains critical configuration values, including:
 - HDED Dashborad URL
 - HTML FILE PATH
 
-Additionally, the EXE version (Version-1.0.0.4) is hardcoded.
+Additionally, the EXE version (Version-1.0.0.5) is hardcoded.
 
 **2. Log File Creation:**
 The script creates a log file named Customer_Platform_Health_Check_date_time.log (timestamped file) in the configured output directory to record all actions and errors.
 
-**3. CSS Configuration Update:**
-Fetches the CSS port number and hostname from the AIP Console.
-Updates the CSS Port and CSS Hostname in the JSON configuration file.
+**3. CSS Configuration Update (disabled):**
+This step is currently disabled: the call to `update_css_details()` is commented out in the script. The CSS host and port are read as they are from the JSON configuration file, so keep them up to date there.
+When enabled, it fetches the CSS port number and hostname from the AIP Console and updates them in the JSON configuration file.
 
 **4. Fetching Data from AIP Console:**
 Retrieves the License Key from the console.
@@ -82,19 +84,47 @@ Performs various health checks, including:
 	1. 	Current Date and Time
 	2. 	Host Name
 	3. 	Application Details
+- Adds a **LICENSE ALERT** banner at the top of the report when at least one license (console or application) is about to expire, has expired, is not set or has no readable expiration date. See [License Expiry Alert](#license-expiry-alert).
 - Creates an HTML file summarizing the results in a table format.
 - Saves the timestamped file in the configured output directory. 
 
 
+### License Expiry Alert
+The license of the AIP Console and the license of each application (read in its local schema, table `sys_licenses`) are checked against their expiration date. Each status starts with `OK`, `WARN` or `KO`, followed by the expiration date, so a monitoring tool only needs to check the start of the status.
+
+| Status | Condition | Example |
+|---|---|---|
+| `OK` | `warnDays` days or more before expiry | `OK - License key expires on 2027-06-30 (198 days left)` |
+| `WARN` | Fewer than `warnDays` days before expiry | `WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)` |
+| `WARN` | Expiration day itself | `WARN - License key expires today (2026-12-31, valid until the end of the day)` |
+| `WARN` | Expiration date missing or unreadable | `WARN - Expiration date not found in the license key` |
+| `KO` | Expiration date passed | `KO - License key has expired on 2026-12-31` |
+| `KO` | No license key | `KO - License key is not set` |
+
+Rules:
+- A license stays valid until the end of its expiration day; it is reported as `KO` from the next day.
+- The console expiration date is read from the console API (`expirationDate`); a timestamp such as `2026-12-31T00:00:00Z` is accepted.
+- In CSS, the expiration date is read from the license key. The key is made of fields separated by `;`, each made of values separated by `:`, e.g. `CAST_PS:1;EFP:20261231:WWWYUEQQ`. Values of exactly 8 digits that form a valid `YYYYMMDD` date are taken as expiration dates; if there are several, the earliest one is used.
+- The same status is written in the log file, so the report and the log give the same information.
+- The **LICENSE ALERT** banner lists only license problems. Other errors (database not reachable, local schema not found...) are shown in the tables only.
+
 ### Main Functionalities(Methods):
 
-- **update_css_details(json_file, host_name)**:- Updates CSS database configuration in the JSON file with the latest port and host details.
+- **update_css_details(json_file, host_name)**:- Updates CSS database configuration in the JSON file with the latest port and host details. Not called at the moment (see step 3).
 
 - **get_applications_from_console()**:- Fetches application details from the console.
 
 - **get_the_license_from_the_console()**:- Retrieves the license key details from the console.
 
 - **update_application_license_key(app_local_schema, console_license_key)**:- Updates the application license key in the CSS database.
+
+- **check_the_license_key_in_console()**:- Returns the status of the console license key from its expiration date.
+
+- **check_the_license_key_in_css(app_local_schema)**:- Returns the status of the license key stored in the local schema of an application.
+
+- **expiry_date_from_license_key(license_key)**:- Extracts the expiration date (`YYYY-MM-DD`) from a CSS license key.
+
+- **license_expiry_status(caller, date_string)**:- Builds the `OK` / `WARN` / `KO` status from an expiration date and the `warnDays` threshold, and logs it.
 
 - **check_postgres_status()**:- Verifies the status of the PostgreSQL database.
 
@@ -106,7 +136,7 @@ Performs various health checks, including:
 
 - **check_imaging_loaded()**:- Confirms whether imaging is loaded.
 
-- **create_html_table(data, host_name, current_date_time, exe_version)**:- Generates an HTML table for the health check results.
+- **create_html_table(data, data_general_status, host_name, current_date_time, exe_version)**:- Generates the HTML report: the license alert banner, then the general status table and the application table. Values are HTML-escaped.
 
 ### Logs
 The script logs details of its execution inside Customer_Platform_Health_Check.log file.
