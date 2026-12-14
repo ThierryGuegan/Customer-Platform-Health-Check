@@ -7,9 +7,40 @@ import json
 import re
 import logging
 import subprocess
+import sys
 
 from datetime import datetime
 from requests.auth import HTTPBasicAuth
+
+# Timeout of every HTTP call, in seconds: (connection, read).
+# Without it, a console or dashboard that does not answer blocks the health check forever.
+HTTP_TIMEOUT = (5, 30)
+
+# Exit codes of the health check, read by Windows Task Scheduler or a monitoring tool.
+EXIT_OK = 0     # every check is OK
+EXIT_WARN = 1   # at least one WARN, no KO and no ERR
+EXIT_KO = 2     # at least one KO
+EXIT_ERR = 3    # at least one check could not be run (ERR), or the report could not be generated
+
+def status_exit_code(status):
+    # Maps one status of the report to an exit code. "N/A" (check not applicable) counts as OK.
+    status = str(status).strip()
+    if status.startswith(("OK", "N/A")):
+        return EXIT_OK
+    if status.startswith("WARN"):
+        return EXIT_WARN
+    if status.startswith("KO"):
+        return EXIT_KO
+    # "ERR", "Global Status: ERR" (disk space), None or any unexpected value.
+    return EXIT_ERR
+
+def global_exit_code(statuses):
+    # Most severe first: KO, then ERR, then WARN, then OK.
+    codes = {status_exit_code(status) for status in statuses}
+    for code in (EXIT_KO, EXIT_ERR, EXIT_WARN):
+        if code in codes:
+            return code
+    return EXIT_OK
 
 class Platform():
 
@@ -36,7 +67,7 @@ class Platform():
             auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
             headers = {"X-API-KEY": self.console_api_key}
 
-            rsp = requests.request(method, url, auth=auth, headers=headers)
+            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
             # print(rsp.status_code)
             if rsp.status_code == 200:
                 data = json.loads(rsp.text) 
@@ -87,7 +118,7 @@ class Platform():
 
         try:
             #fetching the Application list and details.
-            rsp = requests.request(method, url, auth=auth, headers=headers)
+            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
             # print(rsp.status_code)
             if rsp.status_code == 200:
                 apps = json.loads(rsp.text) 
@@ -111,7 +142,7 @@ class Platform():
 
         try:
             #fetching the Application list and details.
-            rsp = requests.request(method, url, auth=auth, headers=headers)
+            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
             # print(rsp.status_code)
             if rsp.status_code == 200:
                 data = json.loads(rsp.text) 
@@ -132,7 +163,7 @@ class Platform():
 
         try:
             #fetching the app schemas.
-            rsp = requests.get(url, auth=auth, headers=headers)
+            rsp = requests.get(url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
             # print(rsp.status_code)
             if rsp.status_code == 200:
                 data = json.loads(rsp.text) 
@@ -328,7 +359,7 @@ class Platform():
         headers = {"X-API-KEY": self.console_api_key}
 
         try:
-            rsp = requests.request(method, url, auth=auth, headers=headers)
+            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
             # print(rsp.status_code)
             if rsp.status_code == 200:
                 license_key_details = json.loads(rsp.text) 
@@ -401,7 +432,7 @@ class Platform():
         headers = {"X-API-KEY": self.console_api_key}
 
         try:
-            rsp = requests.request(method, url, auth=auth, headers=headers)
+            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
             # print(rsp.status_code)
             if rsp.status_code == 200:
                 res = json.loads(rsp.text) 
@@ -439,7 +470,7 @@ class Platform():
 
             def check_REST_Client_status(url):
                 try:
-                    response = requests.get(url)
+                    response = requests.get(url, timeout=HTTP_TIMEOUT)
                     if response.status_code == 200:
                         logging.info(f"check_REST_Client_status() :- OK - status code is '{response.status_code}' and '{url}' is working.")
                         return 'OK'
@@ -486,11 +517,11 @@ class Platform():
             headers = {"X-API-KEY": self.console_api_key}
 
             try:
-                rsp = requests.request(method, url, auth=auth, headers=headers)
+                rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
                 # print(rsp.status_code)
                 if rsp.status_code == 200:
                     imaging_details = json.loads(rsp.text) 
-                    rsp_2 = requests.request('PUT', url, auth=auth, json=imaging_details, headers=headers)
+                    rsp_2 = requests.request('PUT', url, auth=auth, json=imaging_details, headers=headers, timeout=HTTP_TIMEOUT)
                     if rsp_2.status_code == 202:
                         logging.info("check_imaging_loaded() :- OK - imaging is loaded.")
                         return 'OK'
@@ -601,6 +632,7 @@ class Platform():
 
 if __name__ == "__main__":
 
+    exit_code = EXIT_ERR
     try:
         current_directory = os.getcwd()
         with open(current_directory + '\\Customer_Platform_Health_Check_Settings.json') as f:
@@ -665,7 +697,9 @@ if __name__ == "__main__":
                     logging.info(f'checking platform health for {application}.....')
                     logging.info(f'checking app_local_schema {app_local_schema}.....')
                     
-                    if console_license_key != 0:
+                    # Only copy a real key: if the console call failed (None) or returned no key (0 / ""),
+                    # the key already stored in the CSS must be kept.
+                    if console_license_key:
                         platform_obj.update_application_license_key(app_local_schema, console_license_key)
         
                     CSS_LK_status = platform_obj.check_the_license_key_in_css(app_local_schema)
@@ -698,8 +732,15 @@ if __name__ == "__main__":
         print(f"report for {host_name} is created and saved at location -> {local_html_path}")
         logging.info(f"report for {host_name} is created and saved at location -> {local_html_path}")
 
+        all_statuses = table_data_general_status[1] + [row[1] for row in table_data[1:]]
+        exit_code = global_exit_code(all_statuses)
+
     except Exception as e:
         print('some exception has occured! while executing __main__ function.\n Please resolve them or contact developers.')
         logging.error('some exception has occured! while executing __main__ function.\n Please resolve them or contact developers.')
         print(e)
         logging.error(e)
+
+    print(f"exit code: {exit_code}")
+    logging.info(f"exit code: {exit_code} (0 = OK, 1 = WARN, 2 = KO, 3 = ERR)")
+    sys.exit(exit_code)

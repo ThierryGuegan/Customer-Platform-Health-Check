@@ -68,7 +68,7 @@ Retrieves the License Key from the console.
 Fetches the list of applications along with their details from the console.
 
 **5. Updating License Keys:**
-Updates the License Key for each application in the CSS database table (sys_licenses).
+Updates the License Key for each application in the CSS database table (sys_licenses). This is skipped when no key could be read from the console (console not reachable, error or no key set), so the keys already stored in the CSS are kept.
 
 **6. Health Checks:**
 Performs various health checks, including:
@@ -156,6 +156,19 @@ How to fill Customer_Platform_Health_Check.xml file ?
 ![image](https://github.com/user-attachments/assets/5832d0c5-5871-4105-a566-0d0a557650d4)
 
 ### All possible return code from Customer_Platform_Health_Check 
+The EXE ends with an exit code that sums up the report, so that Windows Task Scheduler ("Last Run Result") or a monitoring tool can detect a problem without opening the HTML file:
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Every check is `OK` (or `N/A`) |
+| `1` | At least one `WARN` (for example a license that expires soon), no `KO` and no `ERR` |
+| `2` | At least one `KO` (for example an expired license or the CSS not reachable) |
+| `3` | At least one check could not be run (`ERR`), or the report could not be generated (for example the settings file is missing) |
+
+When several levels are present, the most severe wins in this order: `KO`, then `ERR`, then `WARN`. The exit code is also written at the end of the log file.
+
+Every HTTP call to the AIP Console and the dashboard stops after 5 seconds without connection or 30 seconds without answer, and the check is then reported as `ERR`.
+
 ![image](https://github.com/user-attachments/assets/eb4b2891-a835-49f2-bb17-e822a3ec7dad)
 
 ### Contributing
