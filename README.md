@@ -66,7 +66,7 @@ This file contains critical configuration values, including:
 - HTML FILE PATH
 - Retention of the reports and logs, license key sync and imaging check mode (optional)
 
-Additionally, the EXE version (Version-1.0.0.6) is hardcoded.
+Additionally, the EXE version (Version-1.0.0.7) is hardcoded.
 
 **2. Log File Creation:**
 The script creates a log file named Customer_Platform_Health_Check_date_time.log (timestamped file) in the configured output directory to record all actions and errors.
@@ -166,7 +166,7 @@ The script logs details of its execution inside a `Customer_Platform_Health_Chec
 The EXE is built automatically on Windows by the GitHub Actions workflow [`.github/workflows/build-exe.yml`](.github/workflows/build-exe.yml), with Python 3.12 and PyInstaller (`Customer_Platform_Health_Check.spec`).
 
 - **Every push** that changes the script, the tests, the `.spec` file, the version file or the requirements runs the tests (`tests/`, with pytest) and builds the EXE. Download it from the **Actions** tab: open the run, then **Artifacts > Customer_Platform_Health_Check** (kept 90 days by default).
-- **A tag** such as `v1.0.0.7` also creates a GitHub **release** with the EXE attached.
+- **A tag** such as `v1.0.0.8` also creates a GitHub **release** with the EXE attached.
 - The workflow can also be started by hand: **Actions > Build EXE > Run workflow**.
 
 Before building, the workflow checks that `exe_version` in the script and `FileVersion` in `Customer_Platform_Health_Check_version_info.txt` are the same. After building, it starts the EXE in an empty folder and checks that it ends with exit code `3` (settings file missing).
@@ -177,7 +177,7 @@ To run the tests locally: `pip install -r requirements-dev.txt` then `python -m 
 
 To release a new version:
 1. Update `exe_version` in `Customer_Platform_Health_Check.py` and the four version fields in `Customer_Platform_Health_Check_version_info.txt`.
-2. Merge into `main`, then create and push the tag: `git tag v1.0.0.7 && git push origin v1.0.0.7`.
+2. Merge into `main`, then create and push the tag: `git tag v1.0.0.8 && git push origin v1.0.0.8`.
 
 To build it by hand on a Windows machine with Python 3.12:
 ```
