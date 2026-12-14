@@ -152,10 +152,33 @@ How to build Customer_Platform_Health_Check.exe ?
 Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler using Customer_Platform_Health_Check.xml file.
 How to fill Customer_Platform_Health_Check.xml file ? 
 
-### Example HTML file.
-![image](https://github.com/user-attachments/assets/5832d0c5-5871-4105-a566-0d0a557650d4)
+### Example HTML report
+Example of a report generated on 2026-12-14 with `warnDays` set to 30, for licenses that expire on 2026-12-31. In the HTML file, `WARN` is shown in orange and `KO` / `ERR` in red.
 
-This screenshot comes from an older version (1.0.0.1). The current report shows a **LICENSE ALERT** banner when needed, then a general status table (CSS, disk space, console license, dashboard, imaging) and a table with the license status of each application.
+**Hostname:** shplap
+
+**CSS Host:** localhost **Database:** postgres **Port:** 2284
+
+**Console rest URL:** http://localhost:8081/ **Dashboard URL:** http://localhost:8087/
+
+**Generated on:** 2026-12-14 08:30:12.418529 **Customer_Platform_Health_Check.exe:** Version-1.0.0.5
+
+> **LICENSE ALERT (3)**
+> - Console: WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)
+> - showcase: WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)
+> - Webgoat: WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)
+
+| CSS Status | DiskSpace in attached disk drives | License Key in Console | Engineering/Health Dashboard | Imaging settings in Console |
+|---|---|---|---|---|
+| OK ('PostgreSQL 14.10, compiled by Visual C++ build 1914, 64-bit',) | OK==> C:\\: OK - (45.2% free space remaining) D:\\: OK - (71.8% free space remaining) | **WARN** - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days) | OK | OK |
+
+| Application Name | License Key in CSS |
+|---|---|
+| showcase | **WARN** - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days) |
+| test | OK - Application declared but no analysis run |
+| Webgoat | **WARN** - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days) |
+
+The exit code of this run is `1` (at least one `WARN`, no `KO` and no `ERR`).
 
 ### Report statuses and actions
 Every status starts with `OK`, `WARN`, `KO`, `ERR` or `N/A`. The last column gives the exit code it leads to (see [Exit codes](#exit-codes)).
