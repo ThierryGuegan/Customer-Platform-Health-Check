@@ -8,7 +8,10 @@
   },
   "console": {
     "restURL": "http://localhost:8081/",
-    "standalone_version": { "user": "", "password": "" },
+    "standalone_version": {
+      "user": "",
+      "password": ""
+    },
     "enterprise_version": {
       "api_key": ""
     }
@@ -18,5 +21,24 @@
   "html_file_path": "C:\\CAST",
   "retention_days": 30,
   "sync_css_license_keys": false,
-  "imaging_check_mode": "read"
+  "imaging_check_mode": "read",
+  "notifications": {
+    "enabled": false,
+    "levels": [
+      "WARN",
+      "KO",
+      "ERR"
+    ],
+    "repeat_hours": 24,
+    "email": {
+      "smtp_host": "",
+      "smtp_port": 587,
+      "security": "starttls",
+      "user": "",
+      "password": "",
+      "from": "",
+      "to": []
+    },
+    "webhook_url": ""
+  }
 }
