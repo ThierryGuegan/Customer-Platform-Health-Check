@@ -146,7 +146,24 @@ The script logs details of its execution inside Customer_Platform_Health_Check.l
 - The script provides meaningful messages for configuration or runtime issues.
 
 ## Build the executable 
-How to build Customer_Platform_Health_Check.exe ? 
+The EXE is built automatically on Windows by the GitHub Actions workflow [`.github/workflows/build-exe.yml`](.github/workflows/build-exe.yml), with Python 3.12 and PyInstaller (`Customer_Platform_Health_Check.spec`).
+
+- **Every push** that changes the script, the `.spec` file, the version file or `requirements.txt` builds the EXE. Download it from the **Actions** tab: open the run, then **Artifacts > Customer_Platform_Health_Check** (kept 90 days by default).
+- **A tag** such as `v1.0.0.6` also creates a GitHub **release** with the EXE attached.
+- The workflow can also be started by hand: **Actions > Build EXE > Run workflow**.
+
+Before building, the workflow checks that `exe_version` in the script and `FileVersion` in `Customer_Platform_Health_Check_version_info.txt` are the same. After building, it starts the EXE in an empty folder and checks that it ends with exit code `3` (settings file missing).
+
+To release a new version:
+1. Update `exe_version` in `Customer_Platform_Health_Check.py` and the four version fields in `Customer_Platform_Health_Check_version_info.txt`.
+2. Merge into `main`, then create and push the tag: `git tag v1.0.0.6 && git push origin v1.0.0.6`.
+
+To build it by hand on a Windows machine with Python 3.12:
+```
+pip install -r requirements.txt
+pyinstaller Customer_Platform_Health_Check.spec --noconfirm --clean
+```
+The EXE is written to `dist\Customer_Platform_Health_Check.exe`.
 
 ### Deployment
 Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler using Customer_Platform_Health_Check.xml file.
