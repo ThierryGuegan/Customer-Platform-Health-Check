@@ -235,6 +235,25 @@ class Platform():
 
         return remaining_days
 
+    def expiry_date_from_license_key(self, license_key):
+        # License key format: fields separated by ';', each field made of values
+        # separated by ':', e.g. "CAST_PS:1;EFP:20261231:WWWYUEQQ".
+        # The expiration date is a YYYYMMDD value inside a field. Only values that
+        # are whole fields of 8 digits and valid dates are kept; if several are
+        # found, the earliest one is returned so that the first expiry is alerted.
+        dates = []
+        for field in str(license_key).split(';'):
+            for value in field.split(':'):
+                value = value.strip()
+                if re.fullmatch(r'\d{8}', value):
+                    try:
+                        dates.append(datetime.strptime(value, "%Y%m%d").date())
+                    except ValueError:
+                        pass
+        if not dates:
+            return None
+        return min(dates).isoformat()
+
     def license_expiry_status(self, caller, date_string):
         # Builds the report status from the expiration date ("YYYY-MM-DD").
         # The expiration date and the remaining days are always shown, so that the
@@ -284,10 +303,8 @@ class Platform():
                 logging.info("check_the_license_key_in_css() :- KO - at the date of the check the license key is not set.")
                 return 'KO - License key is not set'
 
-            expiry_date_pattern = '(\\d{8})'
-            expiry_date = re.findall(expiry_date_pattern, result[1])
-            if len(expiry_date) > 0:
-                date_string = expiry_date[0][:4]+'-'+expiry_date[0][4:6]+'-'+expiry_date[0][6:]
+            date_string = self.expiry_date_from_license_key(result[1])
+            if date_string:
                 return self.license_expiry_status('check_the_license_key_in_css', date_string)
 
             logging.info("check_the_license_key_in_css() :- WARN - the expiration date could not be read from the license key.")
