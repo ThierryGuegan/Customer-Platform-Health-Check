@@ -31,7 +31,7 @@ Example JSON Structure
     }
   },
   "dashboard_url": "HDED Dashboard URL",
-  "warnDays": 15,
+  "warnDays": 30,
   "html_file_path": "HTML FILE PATH"
 }
 ```
