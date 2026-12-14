@@ -170,7 +170,8 @@ Every status starts with `OK`, `WARN`, `KO`, `ERR` or `N/A`. The last column giv
 | License Key in CSS | `WARN - Expiration date not found in the license key` | The key has no readable `YYYYMMDD` date | Check the key | | 1 |
 | License Key in CSS | `KO - License key has expired on <date>` | | Update the license key in the console | | 2 |
 | License Key in CSS | `KO - License key is not set` | Most probable case: the application has been declared but no deep analysis has been done | Check the point | | 2 |
-| License Key in CSS | `KO - Not able to get local schema` | The local schema of the application could not be read from the console | Check the application in the console | | 2 |
+| License Key in CSS | `OK - Application declared but no analysis run` | The console answers but the application has no local schema yet: it has been declared but never analyzed | None | | 0 |
+| License Key in CSS | `KO - Not able to get local schema` | The console could not be read for this application (HTTP error, timeout...) | Check the console and the application | | 2 |
 | License Key in CSS | `ERR` | Default case, if an error appears and fits no other case | Connect to the console to check; see the log file | | 3 |
 | License Key in Console | `OK - License key expires on <date> (<n> days left)` | | None | | 0 |
 | License Key in Console | `WARN - License key expires on <date> (<n> days left, alert threshold: <warnDays> days)` | Fewer than `warnDays` days left | Inform the PM that the key has to be updated | | 1 |

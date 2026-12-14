@@ -22,6 +22,11 @@ EXIT_WARN = 1   # at least one WARN, no KO and no ERR
 EXIT_KO = 2     # at least one KO
 EXIT_ERR = 3    # at least one check could not be run (ERR), or the report could not be generated
 
+# Returned by get_local_schema() when the console answers but the application has no
+# local schema: the application has been declared but never analyzed. This is not a problem.
+NOT_ANALYZED = "NOT_ANALYZED"
+STATUS_NOT_ANALYZED = "OK - Application declared but no analysis run"
+
 def status_exit_code(status):
     # Maps one status of the report to an exit code. "N/A" (check not applicable) counts as OK.
     status = str(status).strip()
@@ -157,6 +162,9 @@ class Platform():
             print(e)
 
     def get_local_schema(self, guid):
+        # Returns the name of the local schema of the application,
+        # NOT_ANALYZED when the console answers but the application has no local schema yet,
+        # or None when the console could not be read (error, timeout...).
         url=f"{self.console_restURL}api/aic/applications/{guid}"
         auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
         headers = {"X-API-KEY": self.console_api_key}
@@ -168,18 +176,24 @@ class Platform():
             if rsp.status_code == 200:
                 data = json.loads(rsp.text) 
 
-                for i in range(len(data["schemas"])):
-                    if data["schemas"][i]["type"] == 'local':
-                        local_schema = data["schemas"][i]["name"]
+                for schema in data.get("schemas") or []:
+                    if schema.get("type") == 'local':
+                        local_schema = schema["name"]
                         logging.info(f'local schema = [{local_schema}]')                  
                         return local_schema 
+
+                logging.info(f'no local schema for application guid [{guid}]: the application has not been analyzed yet.')
+                return NOT_ANALYZED
             else:
                 print("Some error has occured! While fetching local schema.")
                 print(rsp.text)
+                logging.error(f'get_local_schema() :- status code {rsp.status_code} while fetching the local schema of application guid [{guid}].')
 
         except Exception as e:
             print('some exception has occured! While fetching local schema.\n Please resolve them or contact developers')
             print(e)
+            logging.error(f'get_local_schema() :- exception while fetching the local schema of application guid [{guid}]: {e}')
+        return None
 
     def update_application_license_key(self, app_local_schema, console_license_key):
 
@@ -343,7 +357,7 @@ class Platform():
         except Exception as e:
             logging.error("check_the_license_key_in_css() :- ERR - some error occurred that prevented to get the status -> "+str(e))
             if app_local_schema is None:
-                return 'KO - Application declared but no analysis run'
+                return STATUS_NOT_ANALYZED
             # print("ERR some error occurred that prevented to get the status -> ",e)
             # print("PostgreSQL connection failed:", e)
             return 'ERR'
@@ -693,7 +707,10 @@ if __name__ == "__main__":
         if applications:
             for application, app_guid in sorted(applications.items(), key=lambda x: x[0].lower()):
                 app_local_schema = platform_obj.get_local_schema(app_guid)
-                if app_local_schema is not None: 
+                if app_local_schema == NOT_ANALYZED:
+                    logging.info(f'{application} :- {STATUS_NOT_ANALYZED}')
+                    table_data.append([application, STATUS_NOT_ANALYZED])
+                elif app_local_schema is not None: 
                     logging.info(f'checking platform health for {application}.....')
                     logging.info(f'checking app_local_schema {app_local_schema}.....')
                     
