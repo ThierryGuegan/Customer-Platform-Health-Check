@@ -166,6 +166,8 @@ pyinstaller Customer_Platform_Health_Check.spec --noconfirm --clean
 The EXE is written to `dist\Customer_Platform_Health_Check.exe`.
 
 ### Deployment
+The EXE is not stored in the repository. Download it from the [Releases](../../releases) page (or from the artifacts of a **Build EXE** run in the **Actions** tab).
+
 Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler using Customer_Platform_Health_Check.xml file.
 How to fill Customer_Platform_Health_Check.xml file ? 
 

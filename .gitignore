@@ -1,0 +1,12 @@
+# Build outputs: the EXE is built by the "Build EXE" GitHub Actions workflow
+# and published as a run artifact or a release asset, not stored in the repository.
+*.exe
+build/
+dist/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Logs written by the health check when run locally
+*.log
