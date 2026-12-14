@@ -239,7 +239,7 @@ def full_run(tmp_path, monkeypatch, sent_messages):
 
     def run(**extra_settings):
         (tmp_path / hc.SETTINGS_FILE_NAME).write_text(json.dumps(dict(settings, **extra_settings)))
-        return hc.main()
+        return hc.main([])
     run.out = out
     run.updates = updates
     run.answers = answers
@@ -254,6 +254,11 @@ def test_main_all_ok(full_run):
     assert "Overall status:</b> <span style='color:#1B7F3B; font-weight:bold;'>OK</span> (exit code 0)" in page
     assert f"Version-{hc.read_version()}" in page
     assert full_run.updates == []          # the CSS is not written by default
+    # JSON copy of the report: timestamped, and at a fixed path for monitoring tools.
+    latest = json.loads((full_run.out / "testhost_latest.json").read_text())
+    assert latest["status"] == "OK" and latest["exit_code"] == 0
+    assert [app["Application Name"] for app in latest["applications"]] == ["test", "Webgoat"]
+    assert os.path.isfile(full_run.out / reports[0].replace(".html", ".json"))
 
 
 def test_main_syncs_license_keys_only_when_enabled(full_run):
@@ -280,4 +285,4 @@ def test_main_deletes_old_outputs(full_run):
 def test_main_without_settings_file(tmp_path, monkeypatch):
     monkeypatch.setattr(hc, "app_directory", lambda: str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    assert hc.main() == hc.EXIT_ERR
+    assert hc.main([]) == hc.EXIT_ERR

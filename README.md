@@ -37,6 +37,10 @@ Example JSON Structure
   "retention_days": 30,
   "sync_css_license_keys": false,
   "imaging_check_mode": "read",
+  "disk_space": { "warn_percent": 10, "ko_percent": 5, "min_free_gb": 0 },
+  "stale_analysis_days": 0,
+  "certificate_warn_days": 30,
+  "windows_services": [],
   "notifications": {
     "enabled": false,
     "levels": ["WARN", "KO", "ERR"],
@@ -58,13 +62,17 @@ Update the Customer_Platform_Health_Check_Settings.json file with the appropriat
 
 `warnDays` is the license alert threshold: a license that expires in fewer than `warnDays` days is reported as `WARN`. The default is 30 days, suited to licenses renewed every year. The settings file is not overwritten when the EXE is updated, so change this value on each monitored machine.
 
-The last four settings are optional: a settings file without them uses the default values below.
+The settings after `html_file_path` are optional: a settings file without them uses the default values below.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `retention_days` | `30` | HTML reports and log files older than this number of days are deleted from `html_file_path` at the end of each run. Only files written by the health check are deleted (`<hostname>_<date>_<time>.html` and `Customer_Platform_Health_Check_<date>_<time>.log`). `0` keeps every file. |
 | `sync_css_license_keys` | `false` | `true`: before checking an application, its license key in the CSS is replaced by the license key of the console (previous behavior). `false`: the health check only reads the CSS, so the "License Key in CSS" column shows the key really stored for each application. |
 | `imaging_check_mode` | `"read"` | `"read"`: the imaging settings of the console are only read and must not be empty. `"validate"`: they are also sent back to the console (`PUT`), which validates them (previous behavior). |
+| `disk_space` | `10` / `5` / `0` | A drive is `KO` under `ko_percent` % of free space, `WARN` under `warn_percent` % or, when `min_free_gb` is not `0`, under `min_free_gb` GB free. |
+| `stale_analysis_days` | `0` (off) | When not `0`, adds a **Last analysis** column to the application table: `WARN` when the last snapshot of an application is older than this number of days. The date is read in the central schema of the application (table `dss_snapshots`). |
+| `certificate_warn_days` | `30` | When the console URL starts with `https://`, adds a **Console certificate** column: `WARN` when the HTTPS certificate of the console expires within this number of days, `KO` when it has expired. A self-signed certificate is checked too (marked "not trusted by this server"). |
+| `windows_services` | `[]` (off) | Parts of names of Windows services that must be running, for example `["CAST"]`. When not empty, adds a **Windows services** column: `KO` when one of them is not running, `ERR` when no service matches. |
 | `notifications` | disabled | E-mail and webhook notifications, see [Notifications](#notifications). |
 
 ### Passwords and API keys
@@ -114,27 +122,25 @@ This file contains critical configuration values, including:
 - Warn Days
 - CSS Database Name, Username, Password, Host, and Port
 - AIP Console URL and Credentials
-- HDED Dashborad URL
+- HDED Dashboard URL
 - HTML FILE PATH
-- Retention of the reports and logs, license key sync, imaging check mode and notifications (optional)
+- Optional settings: retention, license key sync, imaging check mode, disk thresholds, extra checks and notifications
 
 The version of the EXE comes from the `VERSION` file, which is bundled in the EXE when it is built.
 
 **2. Log File Creation:**
 The script creates a log file named Customer_Platform_Health_Check_date_time.log (timestamped file) in the configured output directory to record all actions and errors.
 
-**3. CSS Configuration Update (disabled):**
-This step is currently disabled: the call to `update_css_details()` is commented out in the script. The CSS host and port are read as they are from the JSON configuration file, so keep them up to date there.
-When enabled, it fetches the CSS port number and hostname from the AIP Console and updates them in the JSON configuration file.
+The CSS host and port are read as they are from the settings file, so keep them up to date there.
 
-**4. Fetching Data from AIP Console:**
+**3. Fetching Data from AIP Console:**
 Retrieves the License Key from the console.
 Fetches the list of applications along with their details from the console.
 
-**5. Updating License Keys (optional, off by default):**
+**4. Updating License Keys (optional, off by default):**
 Only when `sync_css_license_keys` is `true`: updates the License Key for each analyzed application in the CSS database table (sys_licenses), when it differs from the console key. This is skipped when no key could be read from the console (console not reachable, error or no key set), so the keys already stored in the CSS are kept.
 
-**6. Health Checks:**
+**5. Health Checks:**
 Performs various health checks, including:
 
 - **CSS Status:** Validates database connectivity.
@@ -142,8 +148,9 @@ Performs various health checks, including:
 - **Disk Space:** Checks if sufficient disk space is available on all the attached drives.
 - **HDED Service Status:** Ensures the HDED service is running and its URL is functional.
 - **Imaging Status:** Confirms whether Imaging viewer settings are set (URL & API key) in Imaging Console. With `imaging_check_mode` set to `"validate"`, the settings are also sent back to the console so that it validates them.
+- **Optional checks:** date of the last analysis of each application, expiration of the console HTTPS certificate, and Windows services, when they are enabled in the settings.
 
-**7. Generating an HTML Report:**
+**6. Generating an HTML Report:**
 - Collects data such as:
 	1. 	Current Date and Time
 	2. 	Host Name
@@ -152,12 +159,13 @@ Performs various health checks, including:
 - Shows the **overall status** (`OK`, `WARN`, `KO` or `ERR`, with the exit code) at the top of the report.
 - Creates an HTML file summarizing the results in a table format.
 - Saves the timestamped file in the configured output directory.
+- Writes the same results in JSON: `<hostname>_<date>_<time>.json`, and `<hostname>_latest.json`, which is replaced at each run so that a monitoring tool can always read the same file.
 
-**8. Notifications (optional):**
+**7. Notifications (optional):**
 Sends an e-mail and/or a webhook message when needed, see [Notifications](#notifications).
 
-**9. Cleanup:**
-Deletes the reports and log files older than `retention_days` from the configured output directory. 
+**8. Cleanup:**
+Deletes the reports (HTML and JSON) and log files older than `retention_days` from the configured output directory. `<hostname>_latest.json` is kept.
 
 
 ### License Expiry Alert
@@ -180,8 +188,6 @@ Rules:
 - The **LICENSE ALERT** banner lists only license problems. Other errors (database not reachable, local schema not found...) are shown in the tables only.
 
 ### Main Functionalities(Methods):
-
-- **update_css_details(json_file, host_name)**:- Updates CSS database configuration in the JSON file with the latest port and host details. Not called at the moment (see step 3).
 
 - **get_applications_from_console()**:- Fetches application details from the console.
 
@@ -207,6 +213,14 @@ Rules:
 
 - **check_imaging_loaded()**:- Confirms whether the imaging settings are set (and, in `"validate"` mode, accepted by the console).
 
+- **check_last_analysis(guid)**:- Returns the status of the last snapshot of an application (optional check).
+
+- **check_console_certificate()**:- Returns the status of the HTTPS certificate of the console (optional check).
+
+- **check_windows_services()**:- Returns the status of the Windows services listed in `windows_services` (optional check).
+
+- **write_json_report(...)**:- Writes the JSON copy of the report.
+
 - **cleanup_old_outputs(folder, host_name, retention_days)**:- Deletes the reports and logs written by the health check that are older than `retention_days`.
 
 - **create_html_table(data, data_general_status, host_name, current_date_time, exe_version, exit_code)**:- Generates the HTML report: the overall status, the license alert banner, then the general status table and the application table. Values are HTML-escaped.
@@ -217,7 +231,30 @@ Rules:
 
 - **get_secret(name, settings_value)**:- Reads a password or key from the environment, the Credential Manager or the settings file.
 
-- **main()**:- Runs the whole health check and returns its exit code.
+- **main(argv)**:- Runs the whole health check (or a command line option) and returns its exit code.
+
+### Command line options
+Run the EXE without options to perform the health check (this is what the scheduled task does). The options below help to set it up and to check it:
+
+| Option | What it does |
+|---|---|
+| `--version` | Prints the version. |
+| `--check-config` | Shows the settings file used, the CSS, console and dashboard addresses, whether the reports folder is writable, where each password or key comes from (environment variable, Credential Manager, settings file or not set; values are never shown) and the notification channels. Exit code `0` when it looks usable, `3` otherwise. |
+| `--test-notification` | Sends a test e-mail and/or webhook message on the configured channels and prints the result of each one. |
+| `--settings <path>` | Uses this settings file instead of the one next to the EXE. |
+
+For example: `Customer_Platform_Health_Check.exe --check-config`.
+
+### Validate on a new platform
+Some behaviors depend on the CAST version and can only be confirmed on a real platform. After installing a new version, check once:
+
+1. `Customer_Platform_Health_Check.exe --check-config` with the account of the scheduled task: the expected settings file and the expected source of each password (Credential Manager if you stored them there).
+2. `Customer_Platform_Health_Check.exe --test-notification`, if notifications are used: the e-mail and/or the Teams/Slack message arrives.
+3. A normal run, then the report:
+   - an application that is declared but has never been analyzed shows `OK - Application declared but no analysis run`;
+   - **Imaging settings in Console** is `OK` on a platform where imaging is set up;
+   - with `stale_analysis_days` set, **Last analysis** shows the date of the last snapshot of each analyzed application;
+   - the exit code shown in Task Scheduler (**Last Run Result**) matches the overall status of the report.
 
 ### Logs
 The script logs details of its execution inside a `Customer_Platform_Health_Check_<date>_<time>.log` file in the configured output directory. Logs older than `retention_days` are deleted.
@@ -229,10 +266,13 @@ The script logs details of its execution inside a `Customer_Platform_Health_Chec
 ## Build the executable 
 The EXE is built automatically on Windows by the GitHub Actions workflow [`.github/workflows/build-exe.yml`](.github/workflows/build-exe.yml), with Python 3.13 and PyInstaller (`Customer_Platform_Health_Check.spec`).
 
-- **Every push** that changes the script, the tests, the `VERSION` file, the `.spec` file, the version template or the requirements runs the tests (`tests/`, with pytest) and builds the EXE. Download it from the **Actions** tab: open the run, then **Artifacts > Customer_Platform_Health_Check** (kept 90 days by default).
+- **Every pull request**, and every push to `main` that changes the script, the tests, the `VERSION` file, the `.spec` file, the version template or the requirements, runs the tests (`tests/`, with pytest) and builds the EXE. Download it from the **Actions** tab: open the run, then **Artifacts > Customer_Platform_Health_Check** (kept 90 days by default).
 - The workflow can also be started by hand: **Actions > Build EXE > Run workflow**.
 
 The version is written only in the `VERSION` file (four numbers, for example `1.0.0.8`). The `.spec` file writes it into the Windows version resource of the EXE (from the template `Customer_Platform_Health_Check_version_info.txt`) and bundles the `VERSION` file, from which the script reads it. After building, the workflow checks that the file version of the EXE is the one of `VERSION`, and that the EXE, started in an empty folder, ends with exit code `3` (settings file missing).
+
+### Protected main branch
+`main` only accepts changes through pull requests whose **build** check (the job of this workflow) has passed. To set it up, or to check it: **Settings > Branches > Branch protection rules** for `main`, with **Require status checks to pass before merging** and the check `build`. Repository administrators can still bypass it in an emergency.
 
 ### Release a new version
 1. Change the `VERSION` file in a pull request and merge it into `main`.
@@ -274,9 +314,10 @@ Task Scheduler expects this file in UTF-16. Git stores it in UTF-8 (so that its 
    - **General > Change User or Group...**: the Windows account that runs the check. It needs read access to the EXE folder, write access to `html_file_path` and, if passwords are kept in the Credential Manager, it must be the account that stored them. Keep **Run whether user is logged on or not**.
    - **Actions > Edit**: the path of the EXE if it is not `C:\CAST\Customer_Platform_Health_Check\Customer_Platform_Health_Check.exe`. **Start in** can stay empty: the settings file is read from the folder of the EXE.
    - **Triggers > Edit**: the schedule. The file runs the check every hour, every day.
+   - **Settings**: a run is stopped after 1 hour, a run missed while the server was off is started as soon as possible, and a new run is not started while the previous one is still running.
 5. Click **OK** and enter the password of the account.
 
-To install it from a command prompt run as administrator instead (the task is then created with the account given here):
+The file names no Windows account: the account is the one chosen when the task is imported. To install it from a command prompt run as administrator instead (the task is then created with the account given here):
 ```
 schtasks /Create /TN "\CAST\Customer_Platform_Health_Check" /XML Customer_Platform_Health_Check.xml /RU <DOMAIN\account> /RP
 ```
@@ -319,6 +360,12 @@ Every status starts with `OK`, `WARN`, `KO`, `ERR` or `N/A`. The last column giv
 | Imaging settings in Console | `KO - Imaging settings are not set` | The imaging settings of the console are empty | Set the imaging URL and API key in the console | | 2 |
 | Imaging settings in Console | `KO - status code <code> <reason>` | The console could not be read, or (in `"validate"` mode) refused the settings | Check the imaging settings in the console | | 2 |
 | Imaging settings in Console | `N/A for AIP Console Version-1.X` | Check not applicable | None | | 0 |
+| Last analysis (optional) | `OK - Last snapshot on <date> (<n> days ago)` | | None | | 0 |
+| Last analysis (optional) | `WARN - Last snapshot on <date> (<n> days ago, alert threshold: <stale_analysis_days> days)` | No analysis for longer than `stale_analysis_days` | Check that the application is still analyzed | | 1 |
+| Last analysis (optional) | `WARN - No snapshot found` | The central schema has no snapshot | Check the analyses of the application | | 1 |
+| Console certificate (optional) | `OK` / `WARN` / `KO - Certificate ... on <date>` | Expiration of the HTTPS certificate of the console | Renew the certificate before it expires | | 0 / 1 / 2 |
+| Windows services (optional) | `KO - Not running: <services>` | A listed Windows service is stopped | Start the service | | 2 |
+| Windows services (optional) | `ERR - No service found for: <names>` | No Windows service matches a name of `windows_services` | Check `windows_services` in the settings | | 3 |
 
 ### Exit codes
 The EXE ends with an exit code that sums up the report, so that Windows Task Scheduler ("Last Run Result") or a monitoring tool can detect a problem without opening the HTML file:
