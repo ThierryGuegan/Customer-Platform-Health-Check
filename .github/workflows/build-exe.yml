@@ -3,14 +3,17 @@ name: Build EXE
 # Runs the tests, then builds Customer_Platform_Health_Check.exe on Windows with PyInstaller.
 # - On every push that changes the script or its build files: the EXE is available
 #   as an artifact of the run (Actions tab > run > Artifacts).
-# - On a tag such as v1.0.0.6: the EXE is also attached to a GitHub release.
-# - It can also be started by hand from the Actions tab (Run workflow).
+# - On a tag such as v1.0.0.8: the EXE is also attached to a GitHub release.
+# - It can also be started by hand from the Actions tab (Run workflow), and it is
+#   called by the "Release" workflow.
+# The version comes from the VERSION file only.
 
 on:
   push:
     branches: ['**']
     tags: ['v*']
     paths:
+      - 'VERSION'
       - 'Customer_Platform_Health_Check.py'
       - 'Customer_Platform_Health_Check.spec'
       - 'Customer_Platform_Health_Check_version_info.txt'
@@ -19,6 +22,11 @@ on:
       - 'tests/**'
       - '.github/workflows/build-exe.yml'
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      version:
+        description: Version of the EXE (content of the VERSION file)
+        value: ${{ jobs.build.outputs.version }}
 
 permissions:
   contents: read
@@ -26,14 +34,20 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      # Optional code signing: a .pfx certificate encoded in base64 and its password,
+      # stored as repository secrets. Without them, the EXE is built unsigned.
+      SIGNING_CERT_BASE64: ${{ secrets.SIGNING_CERT_BASE64 }}
+      SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+      SIGNING_TIMESTAMP_URL: ${{ vars.SIGNING_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
     steps:
       - uses: actions/checkout@v4
 
-      # The pinned dependencies (psycopg2 2.9.9, pywin32 306, PyInstaller 6.6.0)
-      # have Windows wheels up to Python 3.12.
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.13'
           cache: pip
 
       - name: Install dependencies
@@ -44,41 +58,61 @@ jobs:
       - name: Run the tests
         run: python -m pytest -q tests
 
-      # The version is written in the script (exe_version) and in the Windows
-      # version resource; the build fails if they differ. On a release tag, the tag
-      # must also be "v" + that version (v1.0.0.7 for Version-1.0.0.7), so that a tag
-      # put on the wrong commit cannot publish an EXE with another version.
-      - name: Check that the versions match
+      # The VERSION file must hold four numbers. On a release tag, the tag must be
+      # "v" + that version (v1.0.0.8 for 1.0.0.8), so that a tag put on the wrong
+      # commit cannot publish an EXE with another version.
+      - name: Check the version
+        id: version
         shell: python
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           import os, re, sys
-          script = open('Customer_Platform_Health_Check.py', encoding='utf-8').read()
-          info = open('Customer_Platform_Health_Check_version_info.txt', encoding='utf-8').read()
-          script_version = re.search(r"exe_version = 'Version-([\d.]+)'", script).group(1)
-          file_version = re.search(r"StringStruct\(u'FileVersion', u'([\d.]+)'\)", info).group(1)
-          print(f'script: {script_version} / version_info: {file_version}')
-          if script_version != file_version:
-              sys.exit('exe_version in the script and FileVersion in the version_info file differ')
+          version = open('VERSION', encoding='utf-8').read().strip()
+          print(f'VERSION: {version}')
+          if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', version):
+              sys.exit('VERSION must have four numbers, such as 1.0.0.8')
           if os.environ['REF_TYPE'] == 'tag':
               tag = os.environ['REF_NAME']
               print(f'tag: {tag}')
-              if tag != f'v{script_version}':
-                  sys.exit(f'the tag {tag} does not match the version of this commit (v{script_version}): '
+              if tag != f'v{version}':
+                  sys.exit(f'the tag {tag} does not match the version of this commit (v{version}): '
                            'delete the tag and put it on the commit that has this version')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f'version={version}\n')
 
       - name: Build the EXE
         run: pyinstaller Customer_Platform_Health_Check.spec --noconfirm --clean
 
-      # Smoke test: started in an empty folder, the EXE finds no settings file
-      # and must end with exit code 3 (ERR) instead of crashing.
-      - name: Smoke test
+      - name: Sign the EXE
+        if: env.SIGNING_CERT_BASE64 != ''
         shell: pwsh
         run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe not found' }
+          & $signtool.FullName sign /f $pfx /p $env:SIGNING_CERT_PASSWORD /fd SHA256 /tr $env:SIGNING_TIMESTAMP_URL /td SHA256 dist\Customer_Platform_Health_Check.exe
+          if ($LASTEXITCODE -ne 0) { throw "signtool sign failed ($LASTEXITCODE)" }
+          & $signtool.FullName verify /pa dist\Customer_Platform_Health_Check.exe
+          if ($LASTEXITCODE -ne 0) { throw "signtool verify failed ($LASTEXITCODE)" }
+          Remove-Item $pfx
+
+      # Smoke test: the Windows file version must be the one of the VERSION file, and,
+      # started in an empty folder, the EXE finds no settings file and must end with
+      # exit code 3 (ERR) instead of crashing.
+      - name: Smoke test
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $exe = "$env:GITHUB_WORKSPACE\dist\Customer_Platform_Health_Check.exe"
+          $fileVersion = (Get-Item $exe).VersionInfo.FileVersion
+          Write-Host "file version: $fileVersion"
+          if ($fileVersion -ne $env:VERSION) { throw "expected file version $env:VERSION, got $fileVersion" }
           $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\smoke" -Force
-          $p = Start-Process -FilePath "$env:GITHUB_WORKSPACE\dist\Customer_Platform_Health_Check.exe" -WorkingDirectory $dir -Wait -PassThru
+          $p = Start-Process -FilePath $exe -WorkingDirectory $dir -Wait -PassThru
           Write-Host "exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 3) { throw "expected exit code 3, got $($p.ExitCode)" }
 
@@ -89,7 +123,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:

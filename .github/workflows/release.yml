@@ -1,0 +1,67 @@
+name: Release
+
+# Publishes a release from main with one click: Actions > Release > Run workflow.
+# It builds the EXE from the latest commit of main (tests, build, signing when
+# configured, smoke test), then creates the tag v<VERSION> on that exact commit and
+# the GitHub release with the EXE attached. No tag has to be created by hand.
+#
+# To release a new version: change the VERSION file in a pull request, merge it,
+# then run this workflow.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Run this workflow on the main branch (it was started on $GITHUB_REF)."
+          exit 1
+      - uses: actions/checkout@v4
+      - name: The version must not be released yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "The release v$version already exists: change the VERSION file first."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "The tag v$version already exists without a release: delete it, or change the VERSION file."
+            exit 1
+          fi
+          echo "Releasing v$version from $GITHUB_SHA"
+
+  build:
+    needs: check
+    uses: ./.github/workflows/build-exe.yml
+    secrets: inherit
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Customer_Platform_Health_Check
+      - name: Create the tag and the release with the EXE
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$VERSION" Customer_Platform_Health_Check.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --generate-notes
