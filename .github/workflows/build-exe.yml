@@ -1,0 +1,88 @@
+name: Build EXE
+
+# Builds Customer_Platform_Health_Check.exe on Windows with PyInstaller.
+# - On every push that changes the script or its build files: the EXE is available
+#   as an artifact of the run (Actions tab > run > Artifacts).
+# - On a tag such as v1.0.0.6: the EXE is also attached to a GitHub release.
+# - It can also be started by hand from the Actions tab (Run workflow).
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths:
+      - 'Customer_Platform_Health_Check.py'
+      - 'Customer_Platform_Health_Check.spec'
+      - 'Customer_Platform_Health_Check_version_info.txt'
+      - 'requirements.txt'
+      - '.github/workflows/build-exe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The pinned dependencies (psycopg2 2.9.9, pywin32 306, PyInstaller 6.6.0)
+      # have Windows wheels up to Python 3.12.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # The version is written in the script (exe_version) and in the Windows
+      # version resource; the build fails if they differ.
+      - name: Check that the versions match
+        shell: python
+        run: |
+          import re, sys
+          script = open('Customer_Platform_Health_Check.py', encoding='utf-8').read()
+          info = open('Customer_Platform_Health_Check_version_info.txt', encoding='utf-8').read()
+          script_version = re.search(r"exe_version = 'Version-([\d.]+)'", script).group(1)
+          file_version = re.search(r"StringStruct\(u'FileVersion', u'([\d.]+)'\)", info).group(1)
+          print(f'script: {script_version} / version_info: {file_version}')
+          if script_version != file_version:
+              sys.exit('exe_version in the script and FileVersion in the version_info file differ')
+
+      - name: Build the EXE
+        run: pyinstaller Customer_Platform_Health_Check.spec --noconfirm --clean
+
+      # Smoke test: started in an empty folder, the EXE finds no settings file
+      # and must end with exit code 3 (ERR) instead of crashing.
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\smoke" -Force
+          $p = Start-Process -FilePath "$env:GITHUB_WORKSPACE\dist\Customer_Platform_Health_Check.exe" -WorkingDirectory $dir -Wait -PassThru
+          Write-Host "exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 3) { throw "expected exit code 3, got $($p.ExitCode)" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Customer_Platform_Health_Check
+          path: dist/Customer_Platform_Health_Check.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Customer_Platform_Health_Check
+      - name: Create the release with the EXE
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" Customer_Platform_Health_Check.exe --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
