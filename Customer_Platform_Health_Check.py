@@ -245,8 +245,11 @@ class Platform():
             return status
         date_string = str(date_string)[:10]
         remaining_days = self.calculate_remaining_days(date_string)
-        if remaining_days <= 0:
+        # The license stays valid until the end of its expiration day.
+        if remaining_days < 0:
             status = f'KO - License key has expired on {date_string}'
+        elif remaining_days == 0:
+            status = f'WARN - License key expires today ({date_string}, valid until the end of the day)'
         elif remaining_days < self.warnDays:
             status = f'WARN - License key expires on {date_string} ({remaining_days} days left, alert threshold: {self.warnDays} days)'
         else:
