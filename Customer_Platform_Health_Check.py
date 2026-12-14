@@ -733,7 +733,7 @@ if __name__ == "__main__":
         sync_css_license_keys = data.get('sync_css_license_keys', False)
         imaging_check_mode = data.get('imaging_check_mode', 'read')
         retention_days = data.get('retention_days', 30)
-        exe_version = 'Version-1.0.0.6'
+        exe_version = 'Version-1.0.0.7'
 
         # Write logs to a file. Create output filename based on the file name and timestamp
         current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
