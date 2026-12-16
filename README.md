@@ -32,6 +32,7 @@ Example JSON Structure
     }
   },
   "dashboard_url": "HDED Dashboard URL",
+  "tls_verify": true,
   "warnDays": 30,
   "html_file_path": "HTML FILE PATH",
   "retention_days": 30,
@@ -41,6 +42,7 @@ Example JSON Structure
   "stale_analysis_days": 0,
   "certificate_warn_days": 30,
   "windows_services": [],
+  "uptime": { "warn": "30d1h", "ko": "45d1h" },
   "notifications": {
     "enabled": false,
     "levels": ["WARN", "KO", "ERR"],
@@ -72,6 +74,8 @@ The settings after `html_file_path` are optional: a settings file without them u
 | `disk_space` | `10` / `5` / `0` | A drive is `KO` under `ko_percent` % of free space, `WARN` under `warn_percent` % or, when `min_free_gb` is not `0`, under `min_free_gb` GB free. |
 | `stale_analysis_days` | `0` (off) | When not `0`, adds a **Last analysis** column to the application table: `WARN` when the last snapshot of an application is older than this number of days. The date is read in the central schema of the application (table `dss_snapshots`). |
 | `certificate_warn_days` | `30` | When the console URL starts with `https://`, adds a **Console certificate** column: `WARN` when the HTTPS certificate of the console expires within this number of days, `KO` when it has expired. A self-signed certificate is checked too (marked "not trusted by this server"). |
+| `tls_verify` | `true` | `true`: the HTTPS certificates of the console and the dashboard are checked against the Windows certificate store, so a certificate of an internal authority trusted by the server is accepted. `false`: they are not checked at all, for a self-signed certificate. |
+| `uptime` | empty (off) | `warn` / `ko`: durations such as `30d1h` (days `d`, hours `h`, minutes `m`, seconds `s`). When one is set, adds a **Windows uptime** column: `WARN` / `KO` when Windows has been running for longer, that is, has not been restarted. |
 | `windows_services` | `[]` (off) | Parts of names of Windows services that must be running, for example `["CAST"]`. When not empty, adds a **Windows services** column: `KO` when one of them is not running, `ERR` when no service matches. |
 | `notifications` | disabled | E-mail and webhook notifications, see [Notifications](#notifications). |
 
@@ -81,6 +85,8 @@ The CSS password, the console password and API key, the SMTP password and the we
 1. The environment variable `CPHC_<NAME>`, for example `CPHC_CSS_PASSWORD`.
 2. The Windows Credential Manager: a generic credential whose address is `<name>@Customer_Platform_Health_Check` and whose user name is `<name>`.
 3. The value in the settings file.
+
+A value written in the `CRYPTED2:` format of the CAST tools is decrypted, wherever it comes from. `Customer_Platform_Health_Check.exe --encrypt` asks for a password and prints it in this format, to paste in the settings file. This format only hides the password from a casual look: its key is public. The Credential Manager is the safer place.
 
 | Name | Environment variable | Settings file entry |
 |---|---|---|
@@ -148,7 +154,7 @@ Performs various health checks, including:
 - **Disk Space:** Checks if sufficient disk space is available on all the attached drives.
 - **HDED Service Status:** Ensures the HDED service is running and its URL is functional.
 - **Imaging Status:** Confirms whether Imaging viewer settings are set (URL & API key) in Imaging Console. With `imaging_check_mode` set to `"validate"`, the settings are also sent back to the console so that it validates them.
-- **Optional checks:** date of the last analysis of each application, expiration of the console HTTPS certificate, and Windows services, when they are enabled in the settings.
+- **Optional checks:** date of the last analysis of each application, expiration of the console HTTPS certificate, Windows uptime and Windows services, when they are enabled in the settings.
 
 **6. Generating an HTML Report:**
 - Collects data such as:
@@ -241,6 +247,7 @@ Run the EXE without options to perform the health check (this is what the schedu
 | `--version` | Prints the version. |
 | `--check-config` | Checks every setting (see below), then shows the settings file used, the CSS, console and dashboard addresses, whether the reports folder is writable, where each password or key comes from (environment variable, Credential Manager, settings file or not set; values are never shown) and the notification channels. Exit code `0` when everything is right, `1` when there are only warnings, `3` when a setting cannot work. |
 | `--test-notification` | Sends a test e-mail and/or webhook message on the configured channels and prints the result of each one. |
+| `--encrypt` | Asks for a password (twice) and prints it in the `CRYPTED2:` format of the CAST tools, to paste in the settings file. |
 | `--settings <path>` | Uses this settings file instead of the one next to the EXE. |
 
 For example: `Customer_Platform_Health_Check.exe --check-config`.
@@ -308,24 +315,31 @@ The EXE is written to `dist\Customer_Platform_Health_Check.exe`.
 ### Deployment
 The EXE is not stored in the repository. Download it from the [Releases](../../releases) page (or from the artifacts of a **Build EXE** run in the **Actions** tab). Before upgrading an existing installation, read the **Before upgrading** points of every version since the installed one in [`CHANGELOG.md`](CHANGELOG.md).
 
-Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler using Customer_Platform_Health_Check.xml file.
+Deploy Customer_Platform_Health_Check.exe inside Windows Task Scheduler with one of the two task files. Both create the same task (`\CAST\Customer_Platform_Health_Check`), with a different schedule: import only one.
 
-Task Scheduler expects this file in UTF-16. Git stores it in UTF-8 (so that its changes are readable on GitHub) and writes it back in UTF-16 when the repository is cloned or downloaded with **Code > Download ZIP**. Do not use the **Raw** button of GitHub to download it: that gives the UTF-8 version, which Task Scheduler may refuse.
+| File | Schedule |
+|---|---|
+| `Customer_Platform_Health_Check.xml` | Every hour, every day |
+| `Customer_Platform_Health_Check_Weekdays.xml` | Monday to Friday at 9:00 |
+
+The schedule can be changed after the import (**Triggers > Edit**), for example to add other times. Version 1.1.0.0 came with a Windows service, **CAST Customer Platform Health Check Service** (`CAST_Customer_Health_Check_Service`), that started the EXE at fixed times: it is replaced by these scheduled tasks. Remove it before installing the task, from a command prompt run as administrator: `sc stop CAST_Customer_Health_Check_Service` then `sc delete CAST_Customer_Health_Check_Service`. It treats every exit code other than `0` (a `WARN` included) as a failure, so it does not work with the current versions.
+
+Task Scheduler expects these files in UTF-16. Git stores it in UTF-8 (so that its changes are readable on GitHub) and writes it back in UTF-16 when the repository is cloned or downloaded with **Code > Download ZIP**. Do not use the **Raw** button of GitHub to download it: that gives the UTF-8 version, which Task Scheduler may refuse.
 
 #### Install the scheduled task
 1. Create the folder `C:\CAST\Customer_Platform_Health_Check` and copy into it `Customer_Platform_Health_Check.exe` and `Customer_Platform_Health_Check_Settings.json` (filled in as described in [Prerequisites](#prerequisites)). Create the `html_file_path` folder if needed.
 2. Run the EXE once by hand and check the report and the log in `html_file_path`.
-3. Open **Task Scheduler** (`taskschd.msc`), select **Task Scheduler Library**, then **Action > Import Task...** and choose `Customer_Platform_Health_Check.xml`.
+3. Open **Task Scheduler** (`taskschd.msc`), select **Task Scheduler Library**, then **Action > Import Task...** and choose `Customer_Platform_Health_Check.xml` (every hour) or `Customer_Platform_Health_Check_Weekdays.xml` (Monday to Friday at 9:00).
 4. In the window that opens, adjust:
    - **General > Change User or Group...**: the Windows account that runs the check. It needs read access to the EXE folder, write access to `html_file_path` and, if passwords are kept in the Credential Manager, it must be the account that stored them. Keep **Run whether user is logged on or not**.
    - **Actions > Edit**: the path of the EXE if it is not `C:\CAST\Customer_Platform_Health_Check\Customer_Platform_Health_Check.exe`. **Start in** can stay empty: the settings file is read from the folder of the EXE.
-   - **Triggers > Edit**: the schedule. The file runs the check every hour, every day.
+   - **Triggers > Edit**: the schedule, to change if needed.
    - **Settings**: a run is stopped after 1 hour, a run missed while the server was off is started as soon as possible, and a new run is not started while the previous one is still running.
 5. Click **OK** and enter the password of the account.
 
 The file names no Windows account: the account is the one chosen when the task is imported. To install it from a command prompt run as administrator instead (the task is then created with the account given here):
 ```
-schtasks /Create /TN "\CAST\Customer_Platform_Health_Check" /XML Customer_Platform_Health_Check.xml /RU <DOMAIN\account> /RP
+schtasks /Create /TN "\CAST\Customer_Platform_Health_Check" /XML Customer_Platform_Health_Check_Weekdays.xml /RU <DOMAIN\account> /RP
 ```
 
 After a run, the **Last Run Result** column shows the [exit code](#exit-codes) (`0x0` = OK, `0x1` = WARN, `0x2` = KO, `0x3` = ERR).
@@ -372,6 +386,8 @@ Every status starts with `OK`, `WARN`, `KO`, `ERR` or `N/A`. The last column giv
 | Console certificate (optional) | `OK` / `WARN` / `KO - Certificate ... on <date>` | Expiration of the HTTPS certificate of the console | Renew the certificate before it expires | | 0 / 1 / 2 |
 | Windows services (optional) | `KO - Not running: <services>` | A listed Windows service is stopped | Start the service | | 2 |
 | Windows services (optional) | `ERR - No service found for: <names>` | No Windows service matches a name of `windows_services` | Check `windows_services` in the settings | | 3 |
+| Windows uptime (optional) | `OK - Up for <d>d <h>h <m>m (since <date>)` | | None | | 0 |
+| Windows uptime (optional) | `WARN` / `KO - Up for ... alert threshold: <duration>)` | Windows has not been restarted for longer than `uptime.warn` / `uptime.ko` | Plan a restart of the server | | 1 / 2 |
 
 ### Exit codes
 The EXE ends with an exit code that sums up the report, so that Windows Task Scheduler ("Last Run Result") or a monitoring tool can detect a problem without opening the HTML file:

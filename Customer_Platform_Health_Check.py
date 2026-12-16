@@ -7,7 +7,9 @@ import json
 import re
 import logging
 import argparse
+import copy
 import difflib
+import getpass
 import smtplib
 import socket
 import ssl
@@ -18,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 from email.message import EmailMessage
 from requests.auth import HTTPBasicAuth
+import urllib3
 
 try:
     # Windows Credential Manager (optional): secrets can be stored there instead of the settings file.
@@ -77,6 +80,62 @@ def find_settings_file():
             return path
     raise FileNotFoundError(f"{SETTINGS_FILE_NAME} not found in: " + ", ".join(candidates))
 
+# Certificate checking of the HTTPS calls to the console and the dashboard, set by
+# configure_tls() from the "tls_verify" setting.
+TLS_VERIFY = True
+
+def configure_tls(verify):
+    # verify True (default): certificates are checked against the Windows certificate store
+    # (truststore), so certificates of an internal authority trusted by the server are accepted.
+    # verify False: certificates of the console and the dashboard are not checked (self-signed).
+    global TLS_VERIFY
+    TLS_VERIFY = bool(verify)
+    if TLS_VERIFY:
+        try:
+            import truststore
+            truststore.inject_into_ssl()
+        except Exception as e:
+            logging.warning(f"configure_tls() :- the Windows certificate store could not be used: {e}")
+    else:
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        logging.warning("configure_tls() :- tls_verify is false: the certificates of the console and the dashboard are not checked.")
+
+# Passwords encrypted in the CRYPTED2 format of the CAST tools (StringCrypter): AES-128-CBC
+# with a fixed key and a zero IV, the text padded with zero bytes, written in uppercase hex
+# after "CRYPTED2:". It hides a password from a casual look, it does not protect it: the key
+# is public. The Windows Credential Manager is the safer place for a password.
+CRYPTED_PREFIX = "CRYPTED2:"
+_CRYPTED_KEY = bytes.fromhex("4E61427543726F646F726F7A6F726573")
+
+def encrypt_crypted2(text):
+    from Crypto.Cipher import AES
+    data = text.encode("utf-8")
+    data += b"\0" * (-len(data) % 16)
+    return CRYPTED_PREFIX + AES.new(_CRYPTED_KEY, AES.MODE_CBC, iv=bytes(16)).encrypt(data).hex().upper()
+
+def decrypt_crypted2(value):
+    # Raises ValueError when the value is not a valid CRYPTED2 value.
+    from Crypto.Cipher import AES
+    try:
+        encrypted = bytes.fromhex(value[len(CRYPTED_PREFIX):])
+        text = AES.new(_CRYPTED_KEY, AES.MODE_CBC, iv=bytes(16)).decrypt(encrypted).decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ValueError(f"not a valid {CRYPTED_PREFIX} value ({e})") from None
+    return text.split("\0", 1)[0]
+
+def parse_duration(text):
+    # "30d1h", "2d", "12h30m" -> seconds (units: d, h, m, s). Raises ValueError otherwise.
+    text = str(text).strip().lower()
+    if not re.fullmatch(r"(\d+[dhms])+", text):
+        raise ValueError(f"invalid duration \"{text}\" (expected for example 30d1h)")
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    return sum(int(number) * units[unit] for number, unit in re.findall(r"(\d+)([dhms])", text))
+
+def format_duration(seconds):
+    days, rest = divmod(int(seconds), 86400)
+    hours, rest = divmod(rest, 3600)
+    return f"{days}d {hours}h {rest // 60}m"
+
 def get_secret_with_source(name, settings_value):
     # Returns (secret, where it comes from), looking in this order: the environment
     # variable CPHC_<NAME>, the Windows Credential Manager (service
@@ -98,6 +157,18 @@ def get_secret_with_source(name, settings_value):
 
 def get_secret(name, settings_value):
     return get_secret_with_source(name, settings_value)[0]
+
+def resolve_secret(name, settings_value):
+    # Like get_secret_with_source(), and decrypts a CRYPTED2 value. Returns (secret, source);
+    # when a CRYPTED2 value cannot be decrypted, the secret is None and the source says why.
+    value, source = get_secret_with_source(name, settings_value)
+    if isinstance(value, str) and value.startswith(CRYPTED_PREFIX):
+        try:
+            return decrypt_crypted2(value), f"{source} ({CRYPTED_PREFIX[:-1]})"
+        except Exception as e:
+            logging.error(f"resolve_secret() :- {name} could not be decrypted: {e}")
+            return None, f"{source} ({CRYPTED_PREFIX[:-1]}, COULD NOT BE DECRYPTED: {e})"
+    return value, source
 
 def quote_schema(name):
     # Quotes a schema name for SQL. A simple name (letters, digits, _ and $) is lowercased
@@ -337,7 +408,8 @@ class Platform():
     def __init__(self, css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url,
                  sync_css_license_keys=False, imaging_check_mode="read",
                  disk_warn_percent=10, disk_ko_percent=5, disk_min_free_gb=0,
-                 stale_analysis_days=0, certificate_warn_days=30, windows_services=None):
+                 stale_analysis_days=0, certificate_warn_days=30, windows_services=None,
+                 uptime_warn=None, uptime_ko=None):
         self.css_database = css_database
         self.css_user = css_user
         self.css_password = css_password
@@ -368,6 +440,10 @@ class Platform():
         self.certificate_warn_days = int(certificate_warn_days)
         # Windows services that must be running (parts of their names), e.g. ["CAST"].
         self.windows_services = list(windows_services or [])
+        # Windows uptime: WARN / KO when the server has been running for longer than these
+        # durations ("30d1h"...). Empty or None = no limit; both empty = check disabled.
+        self.uptime_warn = uptime_warn or None
+        self.uptime_ko = uptime_ko or None
         # Answers of the console that are used by several checks, fetched once per run.
         self._console_license_result = None
         self._console_is_2x = None
@@ -382,7 +458,7 @@ class Platform():
             auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
             headers = {"X-API-KEY": self.console_api_key}
             try:
-                self._console_license_result = ("response", requests.request("get", url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT))
+                self._console_license_result = ("response", requests.request("get", url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT, verify=TLS_VERIFY))
             except Exception as e:
                 self._console_license_result = ("error", e)
         kind, value = self._console_license_result
@@ -396,7 +472,7 @@ class Platform():
         auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
         headers = {"X-API-KEY": self.console_api_key}
         try:
-            rsp = requests.request("get", url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
+            rsp = requests.request("get", url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT, verify=TLS_VERIFY)
             if rsp.status_code != 200:
                 logging.error(f"get_applications_from_console() :- status code {rsp.status_code} while reading the applications.")
                 return None
@@ -426,7 +502,7 @@ class Platform():
         auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
         headers = {"X-API-KEY": self.console_api_key}
         try:
-            rsp = requests.get(url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
+            rsp = requests.get(url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT, verify=TLS_VERIFY)
             if rsp.status_code != 200:
                 logging.error(f'get_local_schema() :- status code {rsp.status_code} while fetching the local schema of application guid [{guid}].')
                 return None
@@ -663,7 +739,7 @@ class Platform():
         headers = {"X-API-KEY": self.console_api_key}
 
         try:
-            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
+            rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT, verify=TLS_VERIFY)
             if rsp.status_code == 200:
                 res = json.loads(rsp.text) 
                 aip_console_version = res["apiVersion"]
@@ -704,7 +780,7 @@ class Platform():
 
             def check_REST_Client_status(url):
                 try:
-                    response = requests.get(url, timeout=HTTP_TIMEOUT)
+                    response = requests.get(url, timeout=HTTP_TIMEOUT, verify=TLS_VERIFY)
                     if response.status_code == 200:
                         logging.info(f"check_REST_Client_status() :- OK - status code is '{response.status_code}' and '{url}' is working.")
                         return 'OK'
@@ -751,7 +827,7 @@ class Platform():
             headers = {"X-API-KEY": self.console_api_key}
 
             try:
-                rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT)
+                rsp = requests.request(method, url, auth=auth, headers=headers, timeout=HTTP_TIMEOUT, verify=TLS_VERIFY)
                 if rsp.status_code == 200:
                     imaging_details = json.loads(rsp.text) 
                     if not any_value_set(imaging_details):
@@ -761,7 +837,7 @@ class Platform():
                         logging.info("check_imaging_loaded() :- OK - the imaging settings are set (read only check).")
                         return 'OK'
                     # "validate" mode: send the same settings back so that the console validates them.
-                    rsp_2 = requests.request('PUT', url, auth=auth, json=imaging_details, headers=headers, timeout=HTTP_TIMEOUT)
+                    rsp_2 = requests.request('PUT', url, auth=auth, json=imaging_details, headers=headers, timeout=HTTP_TIMEOUT, verify=TLS_VERIFY)
                     if rsp_2.status_code == 202:
                         logging.info("check_imaging_loaded() :- OK - imaging is loaded.")
                         return 'OK'
@@ -826,6 +902,28 @@ class Platform():
         else:
             status = f"OK - Certificate expires on {expiry.date().isoformat()} ({days} days left{note})"
         logging.info(f"check_console_certificate() :- {status}")
+        return status
+
+    def check_windows_uptime(self, now=None):
+        # Time since the last start of Windows, compared with uptime_warn / uptime_ko.
+        if not self.uptime_warn and not self.uptime_ko:
+            return None
+        try:
+            boot = datetime.fromtimestamp(psutil.boot_time())
+            uptime = ((now or datetime.now()) - boot).total_seconds()
+            ko = parse_duration(self.uptime_ko) if self.uptime_ko else None
+            warn = parse_duration(self.uptime_warn) if self.uptime_warn else None
+        except Exception as e:
+            logging.error(f"check_windows_uptime() :- ERR - {e}")
+            return f"ERR - {e}"
+        text = f"Up for {format_duration(uptime)} (since {boot:%Y-%m-%d %H:%M}"
+        if ko is not None and uptime > ko:
+            status = f"KO - {text}, alert threshold: {self.uptime_ko})"
+        elif warn is not None and uptime > warn:
+            status = f"WARN - {text}, alert threshold: {self.uptime_warn})"
+        else:
+            status = f"OK - {text})"
+        logging.info(f"check_windows_uptime() :- {status}")
         return status
 
     def check_windows_services(self):
@@ -972,6 +1070,10 @@ def run_checks(platform_obj):
     if certificate_status is not None:
         general_headers.append("Console certificate")
         general_values.append(certificate_status)
+    uptime_status = platform_obj.check_windows_uptime()
+    if uptime_status is not None:
+        general_headers.append("Windows uptime")
+        general_values.append(uptime_status)
     services_status = platform_obj.check_windows_services()
     if services_status is not None:
         general_headers.append("Windows services")
@@ -1017,22 +1119,80 @@ def run_checks(platform_obj):
     return [general_headers, general_values], table_data
 
 
+def migrate_settings(data):
+    # Reads the setting names of version 1.1.0.0 (not published on GitHub) as the current
+    # ones, so that its settings file keeps working. Returns (settings, notes): a copy with
+    # the current names, and one warning per old name found.
+    data = copy.deepcopy(data)
+    notes = []
+    if not isinstance(data, dict):
+        return data, notes
+
+    def move(value, old, target, name, convert=None):
+        if value is None:
+            return
+        if name in target:
+            notes.append(f"{old}: old name of version 1.1.0.0, ignored because {name} is also set; remove it")
+            return
+        try:
+            target[name] = convert(value) if convert else value
+        except (TypeError, ValueError):
+            target[name] = value
+        notes.append(f"{old}: old name of version 1.1.0.0, read as {name}; rename it")
+
+    def number(value):
+        number_value = float(value)
+        return int(number_value) if number_value.is_integer() else number_value
+
+    if "warnDays_license" in data:
+        move(data.pop("warnDays_license"), "warnDays_license", data, "warnDays")
+    thresholds = data.pop("thresholds", None)
+    if isinstance(thresholds, dict):
+        disk_old = thresholds.get("disk_space") or {}
+        windows_old = thresholds.get("windows") or {}
+        if disk_old:
+            disk = data.setdefault("disk_space", {}) if isinstance(data.get("disk_space", {}), dict) else {}
+            move(disk_old.get("disk_space_warning"), "thresholds.disk_space.disk_space_warning", disk, "warn_percent", number)
+            move(disk_old.get("disk_space_critical"), "thresholds.disk_space.disk_space_critical", disk, "ko_percent", number)
+        if windows_old:
+            uptime = data.setdefault("uptime", {}) if isinstance(data.get("uptime", {}), dict) else {}
+            move(windows_old.get("uptime_warning"), "thresholds.windows.uptime_warning", uptime, "warn")
+            move(windows_old.get("uptime_critical"), "thresholds.windows.uptime_critical", uptime, "ko")
+        known = {("disk_space", "disk_space_warning"), ("disk_space", "disk_space_critical"),
+                 ("windows", "uptime_warning"), ("windows", "uptime_critical")}
+        for group, values in thresholds.items():
+            for key in (values if isinstance(values, dict) else {"": None}):
+                if (group, key) not in known:
+                    notes.append(f"thresholds.{group}{'.' + key if key else ''}: unknown setting of version 1.1.0.0, it is ignored")
+    elif thresholds is not None:
+        notes.append("thresholds: unknown setting of version 1.1.0.0, it is ignored")
+    return data, notes
+
+
 def load_settings(settings_path):
+    # Returns (settings, notes): the settings with the current names, and the warnings
+    # about old names (see migrate_settings()).
     with open(settings_path) as f:
-        return json.load(f)
+        return migrate_settings(json.load(f))
+
+
+def with_final_slash(url):
+    # The addresses of the checks are added after these URLs: they must end with "/".
+    return url if not url or url.endswith("/") else url + "/"
 
 
 def make_platform(data):
-    # Creates the Platform from the settings, with the secrets read by get_secret().
+    # Creates the Platform from the settings, with the secrets read by resolve_secret().
     disk = data.get('disk_space', {})
+    uptime = data.get('uptime', {})
     return Platform(
         data['css']['database'], data['css']['user'],
-        get_secret('css_password', data['css']['password']),
+        resolve_secret('css_password', data['css']['password'])[0],
         data['css']['host'], data['css']['port'],
-        data['console']['restURL'], data['console']['standalone_version']['user'],
-        get_secret('console_password', data['console']['standalone_version']['password']),
-        get_secret('console_api_key', data['console']['enterprise_version']['api_key']),
-        data['warnDays'], data['dashboard_url'],
+        with_final_slash(data['console']['restURL']), data['console']['standalone_version']['user'],
+        resolve_secret('console_password', data['console']['standalone_version']['password'])[0],
+        resolve_secret('console_api_key', data['console']['enterprise_version']['api_key'])[0],
+        data['warnDays'], with_final_slash(data['dashboard_url']),
         sync_css_license_keys=data.get('sync_css_license_keys', False),
         imaging_check_mode=data.get('imaging_check_mode', 'read'),
         disk_warn_percent=disk.get('warn_percent', 10),
@@ -1041,13 +1201,15 @@ def make_platform(data):
         stale_analysis_days=data.get('stale_analysis_days', 0),
         certificate_warn_days=data.get('certificate_warn_days', 30),
         windows_services=data.get('windows_services', []),
+        uptime_warn=uptime.get('warn'),
+        uptime_ko=uptime.get('ko'),
     )
 
 
 # Description of every setting, used by validate_settings(). Each entry gives the type
 # ("object", "str", "int", "number", "bool" or "list"), whether it is required, and
-# optional constraints: min / max, choices, items (type of list items), url (must end
-# with "/"), email (list of e-mail addresses).
+# optional constraints: min / max, choices, items (type of list items), duration (such
+# as "30d1h", or empty), email (list of e-mail addresses).
 SETTINGS_SCHEMA = {
     "css": {"type": "object", "required": True, "fields": {
         "database": {"type": "str", "required": True},
@@ -1057,7 +1219,7 @@ SETTINGS_SCHEMA = {
         "port": {"type": "int", "required": True, "min": 1, "max": 65535},
     }},
     "console": {"type": "object", "required": True, "fields": {
-        "restURL": {"type": "str", "required": True, "url": True},
+        "restURL": {"type": "str", "required": True},
         "standalone_version": {"type": "object", "required": True, "fields": {
             "user": {"type": "str", "required": True},
             "password": {"type": "str", "required": True},
@@ -1066,7 +1228,7 @@ SETTINGS_SCHEMA = {
             "api_key": {"type": "str", "required": True},
         }},
     }},
-    "dashboard_url": {"type": "str", "required": True, "url": True},
+    "dashboard_url": {"type": "str", "required": True},
     "warnDays": {"type": "int", "required": True, "min": 1},
     "html_file_path": {"type": "str", "required": True},
     "retention_days": {"type": "int", "min": 0},
@@ -1080,6 +1242,11 @@ SETTINGS_SCHEMA = {
     "stale_analysis_days": {"type": "int", "min": 0},
     "certificate_warn_days": {"type": "int", "min": 0},
     "windows_services": {"type": "list", "items": "str"},
+    "uptime": {"type": "object", "fields": {
+        "warn": {"type": "str", "duration": True},
+        "ko": {"type": "str", "duration": True},
+    }},
+    "tls_verify": {"type": "bool"},
     "notifications": {"type": "object", "fields": {
         "enabled": {"type": "bool"},
         "levels": {"type": "list", "items": "str", "choices": ["WARN", "KO", "ERR"]},
@@ -1155,15 +1322,18 @@ def _check_setting(value, spec, path, errors, warnings):
                 warnings.append(f"{path}[{index}]: \"{item}\" does not look like an e-mail address")
     elif "choices" in spec and value not in spec["choices"]:
         errors.append(f"{path}: must be one of {', '.join(json.dumps(c) for c in spec['choices'])}, found {json.dumps(value)}")
-    if spec.get("url") and value and not value.endswith("/"):
-        warnings.append(f"{path}: should end with \"/\" (\"{value}/\"), the addresses of the checks are added after it")
+    if spec.get("duration") and value:
+        try:
+            parse_duration(value)
+        except ValueError as e:
+            errors.append(f"{path}: {e}")
 
 
 def validate_settings(data):
     # Checks the settings against SETTINGS_SCHEMA. Returns (errors, warnings), two lists of
     # messages that start with the path of the setting. An error is a setting that cannot
     # work (missing, wrong type, value not allowed); a warning is a setting that is probably
-    # wrong (unknown name, number written as text, URL without a final "/").
+    # wrong (unknown name, number written as text).
     errors, warnings = [], []
     _check_setting(data, {"type": "object", "fields": SETTINGS_SCHEMA}, "", errors, warnings)
     disk = data.get("disk_space") if isinstance(data, dict) else None
@@ -1171,6 +1341,13 @@ def validate_settings(data):
         warn, ko = disk.get("warn_percent", 10), disk.get("ko_percent", 5)
         if _has_type(warn, "number") and _has_type(ko, "number") and ko > warn:
             warnings.append(f"disk_space: ko_percent ({ko}) is higher than warn_percent ({warn}), so a drive goes straight to KO")
+    uptime = data.get("uptime") if isinstance(data, dict) else None
+    if isinstance(uptime, dict) and uptime.get("warn") and uptime.get("ko"):
+        try:
+            if parse_duration(uptime["warn"]) > parse_duration(uptime["ko"]):
+                warnings.append(f"uptime: warn ({uptime['warn']}) is longer than ko ({uptime['ko']}), so the uptime goes straight to KO")
+        except ValueError:
+            pass
     return errors, warnings
 
 
@@ -1181,11 +1358,12 @@ def check_config(settings_path):
     print(f"Customer_Platform_Health_Check version {read_version()}")
     print(f"Settings file: {settings_path}")
     try:
-        data = load_settings(settings_path)
+        data, legacy_notes = load_settings(settings_path)
     except Exception as e:
         print(f"  ERR - the settings file could not be read: {e}")
         return EXIT_ERR
     errors, warnings = validate_settings(data)
+    warnings = legacy_notes + warnings
     print("Settings check:")
     for message in errors:
         print(f"  ERR - {message}")
@@ -1219,7 +1397,12 @@ def check_config(settings_path):
     ]
     print("Secrets (values are not shown):")
     for name, settings_value in secrets:
-        print(f"  {name}: {get_secret_with_source(name, settings_value)[1]}")
+        value, source = resolve_secret(name, settings_value)
+        print(f"  {name}: {source}")
+        if "COULD NOT BE DECRYPTED" in source:
+            errors.append(f"{name} could not be decrypted")
+    print(f"HTTPS certificates of the console and the dashboard: "
+          f"{'checked (Windows certificate store)' if data.get('tls_verify', True) else 'NOT CHECKED (tls_verify is false)'}")
     channels = []
     if email.get('smtp_host') and email.get('to'):
         channels.append(f"e-mail to {', '.join(map(str, email['to']))} via {email['smtp_host']}")
@@ -1237,7 +1420,7 @@ def check_config(settings_path):
 
 def test_notification(settings_path):
     # --test-notification: sends a test message on every configured channel.
-    data = load_settings(settings_path)
+    data, _ = load_settings(settings_path)
     notifications = data.get('notifications', {})
     host_name = socket.gethostname().strip().lower()
     subject = f"[TEST] Customer Platform Health Check - {host_name}"
@@ -1265,12 +1448,27 @@ def test_notification(settings_path):
     return EXIT_OK if all(result == "sent" for _, result in results) else EXIT_ERR
 
 
+def encrypt_password():
+    # --encrypt: asks for a password twice and prints it in the CRYPTED2 format.
+    password = getpass.getpass("Password to encrypt: ")
+    if not password:
+        print("ERR - empty password")
+        return EXIT_ERR
+    if getpass.getpass("Same password again: ") != password:
+        print("ERR - the two passwords differ")
+        return EXIT_ERR
+    print(encrypt_crypted2(password))
+    print("Paste this value in the settings file instead of the password.")
+    return EXIT_OK
+
+
 def parse_arguments(argv):
     parser = argparse.ArgumentParser(prog="Customer_Platform_Health_Check",
                                      description="Checks the health of a CAST platform and writes an HTML report.")
     parser.add_argument("--settings", help="path of the settings file (default: next to the EXE, then the current folder)")
     parser.add_argument("--check-config", action="store_true", help="show the settings and secrets that are used, without running the checks")
     parser.add_argument("--test-notification", action="store_true", help="send a test e-mail and/or webhook message")
+    parser.add_argument("--encrypt", action="store_true", help="encrypt a password in the CRYPTED2 format of the CAST tools, to paste in the settings file")
     parser.add_argument("--version", action="version", version=f"%(prog)s {read_version()}")
     return parser.parse_args(argv)
 
@@ -1278,6 +1476,8 @@ def parse_arguments(argv):
 def main(argv=None):
     # Runs the health check and returns its exit code (0 = OK, 1 = WARN, 2 = KO, 3 = ERR).
     args = parse_arguments(sys.argv[1:] if argv is None else argv)
+    if args.encrypt:
+        return encrypt_password()
     if args.check_config or args.test_notification:
         try:
             settings_path = args.settings or find_settings_file()
@@ -1289,7 +1489,7 @@ def main(argv=None):
     exit_code = EXIT_ERR
     try:
         settings_path = args.settings or find_settings_file()
-        data = load_settings(settings_path)
+        data, legacy_notes = load_settings(settings_path)
 
         # Logging is set up first, so that every later message (secrets, checks) goes to the log file.
         html_file_path = data['html_file_path']
@@ -1301,11 +1501,13 @@ def main(argv=None):
         exe_version = f'Version-{version}'
         logging.info(f'Customer_Platform_Health_Check {exe_version} - settings file: {settings_path}')
         setting_errors, setting_warnings = validate_settings(data)
+        setting_warnings = legacy_notes + setting_warnings
         for message in setting_errors:
             logging.error(f"settings :- ERR - {message}")
         for message in setting_warnings:
             logging.warning(f"settings :- WARN - {message}")
 
+        configure_tls(data.get('tls_verify', True))
         platform_obj = make_platform(data)
         current_date_time = datetime.now()
         host_name = socket.gethostname().strip().lower()

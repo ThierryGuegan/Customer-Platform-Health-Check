@@ -1,4 +1,5 @@
 # Windows Task Scheduler reads and writes its task files in UTF-16 with CRLF.
-# Git stores this one in UTF-8 so that its diffs are readable, and writes it back
+# Git stores these files in UTF-8 so that its diffs are readable, and writes it back
 # in UTF-16 (with BOM) and CRLF when it is checked out.
 Customer_Platform_Health_Check.xml text working-tree-encoding=UTF-16LE-BOM eol=crlf
+Customer_Platform_Health_Check_Weekdays.xml text working-tree-encoding=UTF-16LE-BOM eol=crlf

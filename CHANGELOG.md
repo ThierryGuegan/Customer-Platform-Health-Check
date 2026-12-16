@@ -4,6 +4,32 @@ Each version lists first what to check **before upgrading**, then the changes. W
 
 The section of a version is used as the text of its GitHub release.
 
+## 1.2.0.0
+
+This version follows 1.0.0.9 and also replaces version 1.1.0.0, which was used on some servers but was never published on GitHub. It is numbered 1.2.0.0 so that it is above both.
+
+### Before upgrading from 1.1.0.0
+- **Settings file.** It keeps working: `warnDays_license`, `thresholds.disk_space.*` and `thresholds.windows.uptime_*` are read as `warnDays`, `disk_space.*` and `uptime.*`. `--check-config` shows a `WARN` for each old name; rename them when convenient. Copy the settings file next to the EXE (1.1.0.0 read it from the current folder).
+- **Windows service.** The service `CAST_Customer_Health_Check_Service` of 1.1.0.0 is replaced by a scheduled task: `Customer_Platform_Health_Check_Weekdays.xml` (Monday to Friday at 9:00) or `Customer_Platform_Health_Check.xml` (every hour). Stop and delete the service first (`sc stop` / `sc delete CAST_Customer_Health_Check_Service`): it treats every exit code other than `0` as a failure.
+- **Statuses.** `WARNING` is now `WARN`, `ERROR` is `ERR` and `CRITICAL` is `KO`. Licenses show their expiration date. A monitoring tool that tests the start of the status for `OK` needs no change.
+- **Exit codes.** The EXE ends with `0` (OK), `1` (WARN), `2` (KO) or `3` (ERR); 1.1.0.0 always ended with `0`.
+- **HTTPS.** 1.1.0.0 never checked the certificates of the console and the dashboard. 1.2.0.0 checks them against the Windows certificate store: a certificate of an internal authority trusted by the server is accepted. For a self-signed certificate, set `"tls_verify": false`.
+- **Imaging check.** 1.1.0.0 sent the imaging settings back to the console (`PUT`); this is now done only with `"imaging_check_mode": "validate"`.
+- Read also the "Before upgrading" points of 1.0.0.6 to 1.0.0.9 below: every change since then is new for a server on 1.1.0.0.
+
+### Before upgrading from 1.0.0.9
+- **HTTPS.** The certificates of the console and the dashboard are now checked against the Windows certificate store instead of the list of authorities of Python: certificates of an internal authority trusted by the server are now accepted. For a self-signed certificate, set `"tls_verify": false`.
+
+### Added
+- **Windows uptime** check (`uptime.warn` / `uptime.ko`, durations such as `30d1h`), from version 1.1.0.0: a **Windows uptime** column, `WARN` / `KO` when the server has not been restarted for longer.
+- **`CRYPTED2:` passwords** (format of the CAST tools), from version 1.1.0.0: such a value is decrypted wherever it comes from. `--encrypt` prints a password in this format.
+- **`tls_verify`** setting, and certificates checked against the Windows certificate store.
+- **Settings names of version 1.1.0.0** are still read, with a warning.
+- **Scheduled task Monday to Friday at 9:00**: `Customer_Platform_Health_Check_Weekdays.xml`.
+
+### Changed
+- A final `/` is added to the console and dashboard URLs when it is missing (`--check-config` no longer warns about it).
+
 ## 1.0.0.9
 
 ### Before upgrading
