@@ -1,3 +1,4 @@
-# Test dependencies, on top of requirements.txt
+# Test and lint dependencies, on top of requirements.txt
 -r requirements.txt
 pytest==9.2.0
+ruff==0.17.7

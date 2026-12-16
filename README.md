@@ -303,7 +303,7 @@ To encode the certificate: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("c
 ### Dependencies and tests
 Dependencies are pinned in `requirements.txt` (`requirements-dev.txt` adds pytest). Dependabot (`.github/dependabot.yml`) opens a pull request every month to update them and the GitHub Actions; the workflow runs on it.
 
-To run the tests locally: `pip install -r requirements-dev.txt` then `python -m pytest tests`.
+Before the tests, the workflow runs the linter `ruff` (rules in `ruff.toml`: errors and likely bugs, not formatting). To run both locally: `pip install -r requirements-dev.txt`, then `python -m ruff check .` and `python -m pytest tests`.
 
 To build it by hand on a Windows machine with Python 3.13:
 ```
