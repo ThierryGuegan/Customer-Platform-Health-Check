@@ -6,6 +6,17 @@ The section of a version is used as the text of its GitHub release.
 
 ## Unreleased
 
+Back to the setting names and the status words of version 1.1.0.0.
+
+### Before upgrading
+- **Statuses.** The statuses use again the words of version 1.1.0.0: `WARN` becomes `WARNING`, `KO` becomes `CRITICAL` and `ERR` becomes `ERROR`, in the report, the JSON report, the log and the notifications. The exit codes do not change. A monitoring tool that tests the start of the status for `OK` needs no change; one that reads `WARN`, `KO` or `ERR` must be updated.
+- **Setting names.** The official names are again those of version 1.1.0.0: `warnDays_license`, `thresholds.disk_space.disk_space_warning` / `disk_space_critical` / `disk_space_min_free_gb`, `thresholds.windows.uptime_warning` / `uptime_critical`. A settings file of 1.1.0.0 works without any warning. The names of versions 1.0.0.x to 1.2.0.0 (`warnDays`, `disk_space.*`, `uptime.*`, and `WARN` / `KO` / `ERR` in `notifications.levels`) are still read, with a `WARNING` in `--check-config`: rename them when convenient.
+
+### Changed
+- Status words `WARNING`, `CRITICAL`, `ERROR` instead of `WARN`, `KO`, `ERR`; the old words are still understood when a status is classified.
+- Setting names of version 1.1.0.0 are the official ones; the numbers of `thresholds.disk_space` may be written as text (`"10"`), as in 1.1.0.0.
+- `--check-config` writes `ERROR` / `WARNING` before its messages.
+
 ### Build and release
 - The build runs the linter `ruff` before the tests (rules in `ruff.toml`).
 
