@@ -45,16 +45,16 @@ def test_expiry_date_from_license_key(key, expected):
 # --- License expiry status -----------------------------------------------------------
 
 def test_license_expired_yesterday_is_ko():
-    assert make_platform().license_expiry_status("t", in_days(-1)).startswith("KO - License key has expired on")
+    assert make_platform().license_expiry_status("t", in_days(-1)).startswith("CRITICAL - License key has expired on")
 
 
 def test_license_valid_until_end_of_expiration_day():
-    assert make_platform().license_expiry_status("t", in_days(0)).startswith("WARN - License key expires today")
+    assert make_platform().license_expiry_status("t", in_days(0)).startswith("WARNING - License key expires today")
 
 
 def test_license_within_threshold_is_warn():
     status = make_platform(warn_days=30).license_expiry_status("t", in_days(17))
-    assert status == f"WARN - License key expires on {in_days(17)} (17 days left, alert threshold: 30 days)"
+    assert status == f"WARNING - License key expires on {in_days(17)} (17 days left, alert threshold: 30 days)"
 
 
 def test_license_beyond_threshold_is_ok():
@@ -67,19 +67,19 @@ def test_license_timestamp_is_accepted():
 
 
 def test_license_without_date_is_warn():
-    assert make_platform().license_expiry_status("t", None) == "WARN - Expiration date of the license key is unknown"
+    assert make_platform().license_expiry_status("t", None) == "WARNING - Expiration date of the license key is unknown"
 
 
 # --- Exit codes ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("statuses, expected", [
     (["OK ('PostgreSQL')", "OK==> \nC:\\: OK", "N/A for AIP Console Version-1.X", hc.STATUS_NOT_ANALYZED], hc.EXIT_OK),
-    (["OK", "WARN==> "], hc.EXIT_WARN),
-    (["OK", "WARN - x", "KO - License key is not set"], hc.EXIT_KO),
-    (["OK", "ERR", "WARN - x"], hc.EXIT_ERR),
-    (["Global Status: ERR\n(x)"], hc.EXIT_ERR),
+    (["OK", "WARNING==> "], hc.EXIT_WARN),
+    (["OK", "WARNING - x", "CRITICAL - License key is not set"], hc.EXIT_KO),
+    (["OK", "ERROR", "WARNING - x"], hc.EXIT_ERR),
+    (["Global Status: ERROR\n(x)"], hc.EXIT_ERR),
     (["OK", None], hc.EXIT_ERR),
-    (["KO - x", "ERR"], hc.EXIT_KO),
+    (["CRITICAL - x", "ERROR"], hc.EXIT_KO),
 ])
 def test_global_exit_code(statuses, expected):
     assert hc.global_exit_code(statuses) == expected
@@ -88,10 +88,10 @@ def test_global_exit_code(statuses, expected):
 # --- HTML report ---------------------------------------------------------------------
 
 def test_report_banner_lists_only_license_problems_and_escapes_values():
-    warn = "WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)"
+    warn = "WARNING - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)"
     general = [GENERAL_HEADER, ["OK", "OK==> \nC:\\: OK - (45.2% free space remaining)", warn, "OK", "OK"]]
-    apps = [APPS_HEADER, ["R&D <legacy>", warn], ["broken", "ERR"], ["new", hc.STATUS_NOT_ANALYZED],
-            ["missing", "KO - Not able to get local schema"]]
+    apps = [APPS_HEADER, ["R&D <legacy>", warn], ["broken", "ERROR"], ["new", hc.STATUS_NOT_ANALYZED],
+            ["missing", "CRITICAL - Not able to get local schema"]]
     page = make_platform().create_html_table(apps, general, "host", "now", "v")
 
     banner = page[page.index("LICENSE ALERT"):page.index("</div>")]
@@ -163,9 +163,9 @@ def test_get_local_schema_on_exception(monkeypatch):
 
 @pytest.mark.parametrize("response, expected_start", [
     (FakeResponse(200, {"license": "K", "expirationDate": "2099-12-31"}), "OK - License key expires on 2099-12-31"),
-    (FakeResponse(200, {"license": ""}), "KO - License key is not set"),
-    (FakeResponse(200, {"license": None}), "KO - License key is not set"),
-    (FakeResponse(404, ""), "KO - Imaging Console Initial configuration is not done (HTTP status 404)"),
+    (FakeResponse(200, {"license": ""}), "CRITICAL - License key is not set"),
+    (FakeResponse(200, {"license": None}), "CRITICAL - License key is not set"),
+    (FakeResponse(404, ""), "CRITICAL - Imaging Console Initial configuration is not done (HTTP status 404)"),
 ])
 def test_check_the_license_key_in_console(monkeypatch, response, expected_start):
     monkeypatch.setattr(hc.requests, "request", lambda *a, **k: response)
@@ -176,7 +176,7 @@ def test_check_the_license_key_in_console_on_exception(monkeypatch):
     def fail(*a, **k):
         raise hc.requests.Timeout("timeout")
     monkeypatch.setattr(hc.requests, "request", fail)
-    assert make_platform().check_the_license_key_in_console() == "ERR"
+    assert make_platform().check_the_license_key_in_console() == "ERROR"
 
 
 def test_every_http_call_has_a_timeout(monkeypatch):
@@ -217,7 +217,7 @@ def test_imaging_read_mode_does_not_write(monkeypatch):
 
 def test_imaging_settings_not_set(monkeypatch):
     imaging_calls(monkeypatch, {"url": "", "apiKey": None})
-    assert make_platform().check_imaging_loaded() == "KO - Imaging settings are not set"
+    assert make_platform().check_imaging_loaded() == "CRITICAL - Imaging settings are not set"
 
 
 def test_imaging_validate_mode_sends_the_settings_back(monkeypatch):
@@ -254,7 +254,7 @@ def test_hded_service_missing(monkeypatch):
     monkeypatch.setattr(hc.Platform, "is_aip_console_version_2x", lambda self: True)
     monkeypatch.setattr(hc.psutil, "win_service_iter", lambda: iter([FakeService("Spooler")]), raising=False)
     monkeypatch.setattr(hc.requests, "get", lambda *a, **k: FakeResponse(200, "ok"))
-    assert make_platform().check_HDED() == "ERR - 'hded' service was not found."
+    assert make_platform().check_HDED() == "ERROR - 'hded' service was not found."
 
 
 def test_hded_service_running(monkeypatch):

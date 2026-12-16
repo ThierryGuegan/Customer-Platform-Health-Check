@@ -150,7 +150,7 @@ def sent_messages(monkeypatch):
 
 NOTIFICATIONS = {
     "enabled": True,
-    "levels": ["WARN", "KO", "ERR"],
+    "levels": ["WARNING", "CRITICAL", "ERROR"],
     "repeat_hours": 24,
     "email": {"smtp_host": "smtp.example.com", "from": "hc@example.com", "to": ["ops@example.com"]},
     "webhook_url": "https://example.com/hook",
@@ -159,10 +159,10 @@ NOTIFICATIONS = {
 
 def test_notify_sends_once_then_waits(tmp_path, sent_messages):
     state = str(tmp_path / "state.json")
-    problems = ["License Key in Console: WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)"]
+    problems = ["License Key in Console: WARNING - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)"]
     assert hc.notify(NOTIFICATIONS, state, "host", hc.EXIT_WARN, problems, "report.html", "1.0.0.8", now=NOW) == ["email", "webhook"]
     subject, body = sent_messages[0][1], sent_messages[0][2]
-    assert subject == "[WARN] Customer Platform Health Check - host"
+    assert subject == "[WARNING] Customer Platform Health Check - host"
     assert problems[0] in body
     # One hour later, same status: nothing is sent again.
     assert hc.notify(NOTIFICATIONS, state, "host", hc.EXIT_WARN, problems, "report.html", "1.0.0.8", now=NOW + timedelta(hours=1)) == []
@@ -178,7 +178,7 @@ def test_notify_disabled(tmp_path, sent_messages):
 
 
 def test_notify_only_selected_levels(tmp_path, sent_messages):
-    settings = dict(NOTIFICATIONS, levels=["KO"])
+    settings = dict(NOTIFICATIONS, levels=["CRITICAL"])
     state = str(tmp_path / "state.json")
     assert hc.notify(settings, state, "host", hc.EXIT_WARN, ["x"], "r", "v", now=NOW) == []
     assert hc.notify(settings, state, "host", hc.EXIT_KO, ["x"], "r", "v", now=NOW) == ["email", "webhook"]
@@ -197,9 +197,9 @@ def test_notify_keeps_trying_when_sending_fails(tmp_path, monkeypatch):
 
 
 def test_problem_items():
-    general = [["CSS Status", "License Key in Console"], ["OK (x)", "WARN - License key expires today"]]
-    apps = [["Application Name", "License Key in CSS"], ["a", "OK - fine"], ["b", "ERR"], ["c", hc.STATUS_NOT_ANALYZED]]
-    assert hc.problem_items(general, apps) == ["License Key in Console: WARN - License key expires today", "b: ERR"]
+    general = [["CSS Status", "License Key in Console"], ["OK (x)", "WARNING - License key expires today"]]
+    apps = [["Application Name", "License Key in CSS"], ["a", "OK - fine"], ["b", "ERROR"], ["c", hc.STATUS_NOT_ANALYZED]]
+    assert hc.problem_items(general, apps) == ["License Key in Console: WARNING - License key expires today", "b: ERROR"]
 
 
 # --- Full run of main() ----------------------------------------------------------------
@@ -213,7 +213,7 @@ def full_run(tmp_path, monkeypatch, sent_messages):
         "css": {"database": "postgres", "user": "operator", "password": "", "host": "localhost", "port": 2284},
         "console": {"restURL": "http://console/", "standalone_version": {"user": "", "password": ""},
                     "enterprise_version": {"api_key": ""}},
-        "dashboard_url": "http://dashboard/", "warnDays": 30, "html_file_path": str(out),
+        "dashboard_url": "http://dashboard/", "warnDays_license": 30, "html_file_path": str(out),
         "retention_days": 30,
     }
     monkeypatch.setattr(hc, "app_directory", lambda: str(tmp_path))
@@ -268,7 +268,7 @@ def test_main_syncs_license_keys_only_when_enabled(full_run):
 
 def test_main_returns_warn_and_notifies(full_run, monkeypatch, sent_messages):
     monkeypatch.setattr(hc.Platform, "check_the_license_key_in_console",
-                        lambda self: "WARN - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)")
+                        lambda self: "WARNING - License key expires on 2026-12-31 (17 days left, alert threshold: 30 days)")
     notifications = {"enabled": True, "webhook_url": "https://example.com/hook"}
     assert full_run(notifications=notifications) == hc.EXIT_WARN
     assert [channel for channel, _, _ in sent_messages] == ["webhook"]

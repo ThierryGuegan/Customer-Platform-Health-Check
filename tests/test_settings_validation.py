@@ -43,17 +43,18 @@ def modified(change):
 
 
 @pytest.mark.parametrize("change, message", [
-    (lambda d: d.pop("warnDays"), "warnDays: required setting is missing"),
+    (lambda d: d.pop("warnDays_license"), "warnDays_license: required setting is missing"),
     (lambda d: d["css"].pop("host"), "css.host: required setting is missing"),
     (lambda d: d.update(sync_css_license_keys="false"), 'sync_css_license_keys: must be true or false (without quotes), found "false"'),
     (lambda d: d.update(imaging_check_mode="Read"), 'imaging_check_mode: must be one of "read", "validate", found "Read"'),
     (lambda d: d.update(retention_days=-1), "retention_days: must be 0 or more, found -1"),
     (lambda d: d["css"].update(port=70000), "css.port: must be 65535 or less, found 70000"),
     (lambda d: d.update(windows_services="CAST"), 'windows_services: must be a list [ ... ], found "CAST"'),
-    (lambda d: d["notifications"].update(levels=["WARN", "CRITICAL"]), 'notifications.levels[1]: must be one of WARN, KO, ERR, found "CRITICAL"'),
+    (lambda d: d["notifications"].update(levels=["WARNING", "FATAL"]), 'notifications.levels[1]: must be one of WARNING, CRITICAL, ERROR, found "FATAL"'),
     (lambda d: d["notifications"]["email"].update(security="tls"), 'notifications.email.security: must be one of "starttls", "ssl", "none", found "tls"'),
     (lambda d: d.update(css="localhost"), 'css: must be an object { ... }, found "localhost"'),
-    (lambda d: d["uptime"].update(warn="30 days"), 'uptime.warn: invalid duration "30 days" (expected for example 30d1h)'),
+    (lambda d: d["thresholds"]["windows"].update(uptime_warning="30 days"), 'thresholds.windows.uptime_warning: invalid duration "30 days" (expected for example 30d1h)'),
+    (lambda d: d["thresholds"]["disk_space"].update(disk_space_warning="ten"), 'thresholds.disk_space.disk_space_warning: must be a number, found "ten"'),
     (lambda d: d.update(tls_verify="no"), 'tls_verify: must be true or false (without quotes), found "no"'),
 ])
 def test_errors(change, message):
@@ -65,9 +66,9 @@ def test_errors(change, message):
     (lambda d: d.update(retention_day=10), 'retention_day: unknown setting, it is ignored (did you mean "retention_days"?)'),
     (lambda d: d["notifications"].update(enable=True), 'notifications.enable: unknown setting, it is ignored (did you mean "enabled"?)'),
     (lambda d: d["css"].update(port="2284"), 'css.port: written as a text ("2284"); write it as a number, without quotes'),
-    (lambda d: d["uptime"].update(warn="45d", ko="30d"), "uptime: warn (45d) is longer than ko (30d), so the uptime goes straight to KO"),
+    (lambda d: d["thresholds"]["windows"].update(uptime_warning="45d", uptime_critical="30d"), "thresholds.windows: uptime_warning (45d) is longer than uptime_critical (30d), so the uptime goes straight to CRITICAL"),
     (lambda d: d["notifications"]["email"].update(to=["ops"]), 'notifications.email.to[0]: "ops" does not look like an e-mail address'),
-    (lambda d: d["disk_space"].update(ko_percent=20), "disk_space: ko_percent (20) is higher than warn_percent (10), so a drive goes straight to KO"),
+    (lambda d: d["thresholds"]["disk_space"].update(disk_space_critical=20), "thresholds.disk_space: disk_space_critical (20) is higher than disk_space_warning (10), so a drive goes straight to CRITICAL"),
 ])
 def test_warnings(change, message):
     errors, warnings = modified(change)
@@ -75,10 +76,9 @@ def test_warnings(change, message):
     assert message in warnings
 
 
-def test_older_settings_files_are_still_valid():
-    # A settings file of version 1.0.0.6 (without the optional settings) passes.
+def test_settings_without_optional_settings_are_valid():
     data = template()
-    for name in ("retention_days", "sync_css_license_keys", "imaging_check_mode", "disk_space",
+    for name in ("tls_verify", "retention_days", "sync_css_license_keys", "imaging_check_mode", "thresholds",
                  "stale_analysis_days", "certificate_warn_days", "windows_services", "notifications"):
         data.pop(name)
     assert hc.validate_settings(data) == ([], [])
@@ -96,7 +96,7 @@ def test_check_config_returns_warn_for_warnings_only(tmp_path, capsys, monkeypat
     data["retention_day"] = 10
     assert hc.main(["--check-config", "--settings", write(tmp_path / "s.json", data)]) == hc.EXIT_WARN
     out = capsys.readouterr().out
-    assert 'WARN - retention_day: unknown setting, it is ignored (did you mean "retention_days"?)' in out
+    assert 'WARNING - retention_day: unknown setting, it is ignored (did you mean "retention_days"?)' in out
 
 
 def test_check_config_returns_err_for_errors(tmp_path, capsys, monkeypatch):
@@ -105,7 +105,7 @@ def test_check_config_returns_err_for_errors(tmp_path, capsys, monkeypatch):
     data["html_file_path"] = str(tmp_path)
     data["sync_css_license_keys"] = "false"
     assert hc.main(["--check-config", "--settings", write(tmp_path / "s.json", data)]) == hc.EXIT_ERR
-    assert "ERR - sync_css_license_keys" in capsys.readouterr().out
+    assert "ERROR - sync_css_license_keys" in capsys.readouterr().out
 
 
 def test_check_config_ok(tmp_path, capsys, monkeypatch):
@@ -122,4 +122,4 @@ def test_check_config_with_a_missing_section(tmp_path, capsys, monkeypatch):
     data["html_file_path"] = str(tmp_path)
     data.pop("console")
     assert hc.main(["--check-config", "--settings", write(tmp_path / "s.json", data)]) == hc.EXIT_ERR
-    assert "ERR - console: required setting is missing" in capsys.readouterr().out
+    assert "ERROR - console: required setting is missing" in capsys.readouterr().out
