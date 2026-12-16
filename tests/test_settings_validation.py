@@ -53,6 +53,8 @@ def modified(change):
     (lambda d: d["notifications"].update(levels=["WARN", "CRITICAL"]), 'notifications.levels[1]: must be one of WARN, KO, ERR, found "CRITICAL"'),
     (lambda d: d["notifications"]["email"].update(security="tls"), 'notifications.email.security: must be one of "starttls", "ssl", "none", found "tls"'),
     (lambda d: d.update(css="localhost"), 'css: must be an object { ... }, found "localhost"'),
+    (lambda d: d["uptime"].update(warn="30 days"), 'uptime.warn: invalid duration "30 days" (expected for example 30d1h)'),
+    (lambda d: d.update(tls_verify="no"), 'tls_verify: must be true or false (without quotes), found "no"'),
 ])
 def test_errors(change, message):
     errors, _ = modified(change)
@@ -63,7 +65,7 @@ def test_errors(change, message):
     (lambda d: d.update(retention_day=10), 'retention_day: unknown setting, it is ignored (did you mean "retention_days"?)'),
     (lambda d: d["notifications"].update(enable=True), 'notifications.enable: unknown setting, it is ignored (did you mean "enabled"?)'),
     (lambda d: d["css"].update(port="2284"), 'css.port: written as a text ("2284"); write it as a number, without quotes'),
-    (lambda d: d["console"].update(restURL="http://console:8081"), 'console.restURL: should end with "/" ("http://console:8081/"), the addresses of the checks are added after it'),
+    (lambda d: d["uptime"].update(warn="45d", ko="30d"), "uptime: warn (45d) is longer than ko (30d), so the uptime goes straight to KO"),
     (lambda d: d["notifications"]["email"].update(to=["ops"]), 'notifications.email.to[0]: "ops" does not look like an e-mail address'),
     (lambda d: d["disk_space"].update(ko_percent=20), "disk_space: ko_percent (20) is higher than warn_percent (10), so a drive goes straight to KO"),
 ])

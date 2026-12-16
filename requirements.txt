@@ -11,10 +11,12 @@ packaging==26.4
 pefile==2024.8.26
 psutil==7.2.2
 psycopg2==2.9.13
-pyinstaller==6.22.3
+pycryptodome==4.8.0
 pyinstaller-hooks-contrib==2026.11
-pywin32==312
+pyinstaller==6.22.3
 pywin32-ctypes==0.2.3
+pywin32==312
 requests==2.34.2
 setuptools==84.2.1
+truststore==0.10.5
 urllib3==2.8.0

@@ -17,6 +17,7 @@
     }
   },
   "dashboard_url": "http://localhost:8087/",
+  "tls_verify": true,
   "warnDays": 30,
   "html_file_path": "C:\\CAST",
   "retention_days": 30,
@@ -30,6 +31,10 @@
   "stale_analysis_days": 0,
   "certificate_warn_days": 30,
   "windows_services": [],
+  "uptime": {
+    "warn": "",
+    "ko": ""
+  },
   "notifications": {
     "enabled": false,
     "levels": [
