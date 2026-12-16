@@ -4,6 +4,11 @@ Each version lists first what to check **before upgrading**, then the changes. W
 
 The section of a version is used as the text of its GitHub release.
 
+## Unreleased
+
+### Build and release
+- The build runs the linter `ruff` before the tests (rules in `ruff.toml`).
+
 ## 1.2.0.0
 
 This version follows 1.0.0.9 and also replaces version 1.1.0.0, which was used on some servers but was never published on GitHub. It is numbered 1.2.0.0 so that it is above both.

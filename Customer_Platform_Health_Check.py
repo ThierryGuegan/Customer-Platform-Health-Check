@@ -184,12 +184,12 @@ def problem_items(general_rows, app_rows):
     problems = []
     headers = general_rows[0]
     for row in general_rows[1:]:
-        for header, status in zip(headers, row):
+        for header, status in zip(headers, row, strict=True):
             if status_exit_code(status) != EXIT_OK:
                 problems.append(f"{header}: {status}")
     app_headers = app_rows[0]
     for row in app_rows[1:]:
-        for header, status in zip(app_headers[1:], row[1:]):
+        for header, status in zip(app_headers[1:], row[1:], strict=True):
             if status_exit_code(status) != EXIT_OK:
                 # With one status column: "app: status", otherwise "app - column: status".
                 label = row[0] if len(app_headers) == 2 else f"{row[0]} - {header}"
@@ -208,8 +208,8 @@ def write_json_report(path, host_name, generated_on, version, exit_code, general
         "version": version,
         "status": EXIT_LABELS[exit_code],
         "exit_code": exit_code,
-        "checks": dict(zip(general_rows[0], general_rows[1])),
-        "applications": [dict(zip(app_rows[0], row)) for row in app_rows[1:]],
+        "checks": dict(zip(general_rows[0], general_rows[1], strict=True)),
+        "applications": [dict(zip(app_rows[0], row, strict=True)) for row in app_rows[1:]],
     }
     with open(path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
@@ -968,7 +968,7 @@ class Platform():
         table_html += f"<p> <b>Console rest URL:</b> {self.console_restURL} <b>Dashboard URL:</b> {self.dashboard_url} </p>" 
                 
         table_html += f"<p> <b>Generated on:</b> {current_date_time} <b>Customer_Platform_Health_Check.exe: </b> {exe_version} </p> <br/>" 
-        table_html += f"</p> <br/>"
+        table_html += "</p> <br/>"
 
         # License alert banner: lists every license that is about to expire, has expired,
         # is not set or has no readable expiration date. Other errors (database down,
@@ -992,7 +992,7 @@ class Platform():
                 table_html += f"  <li>{html.escape(alert)}</li>\n"
             table_html += "</ul>\n</div>\n"
 
-        table_html += f"<table style='border:1px solid black; border-collapse: collapse;'>\n"  # Adding 'border' attribute to add borders
+        table_html += "<table style='border:1px solid black; border-collapse: collapse;'>\n"  # Adding 'border' attribute to add borders
 
         # Create table header
         header_row = data_general_status[0]
@@ -1020,8 +1020,8 @@ class Platform():
             table_html += "  </tr>\n"
         table_html += "</table>"   
            
-        table_html += f"</p> <br/>"
-        table_html += f"<table style='border:1px solid black; border-collapse: collapse;'>\n"  # Adding 'border' attribute to add borders
+        table_html += "</p> <br/>"
+        table_html += "<table style='border:1px solid black; border-collapse: collapse;'>\n"  # Adding 'border' attribute to add borders
         # Create table header
         header_row = data[0]
         table_html += "  <tr>\n"
