@@ -28,21 +28,21 @@ def fake_disks(monkeypatch, disks):
 def test_disk_default_thresholds(monkeypatch):
     fake_disks(monkeypatch, {"C:\\": Usage(50.0, 100 * GB), "D:\\": Usage(92.0, 8 * GB)})
     report = make_platform().check_diskspace()
-    assert report.startswith("WARN==>")
+    assert report.startswith("WARNING==>")
     assert "C:\\: OK - (50.0% free space remaining, 100.0 GB)" in report
-    assert "D:\\: WARN - (8.0% free space remaining, 8.0 GB)" in report
+    assert "D:\\: WARNING - (8.0% free space remaining, 8.0 GB)" in report
 
 
 def test_disk_custom_thresholds_and_minimum_in_gb(monkeypatch):
     fake_disks(monkeypatch, {"C:\\": Usage(80.0, 15 * GB), "E:\\": Usage(97.0, 300 * GB)})
     report = make_platform(disk_warn_percent=15, disk_ko_percent=3, disk_min_free_gb=20).check_diskspace()
-    assert "C:\\: WARN" in report        # 20% free, but under 20 GB
-    assert "E:\\: WARN" in report        # 3% free: not under the KO threshold (3%), but under 15%
+    assert "C:\\: WARNING" in report        # 20% free, but under 20 GB
+    assert "E:\\: WARNING" in report        # 3% free: not under the CRITICAL threshold (3%), but under 15%
 
 
 def test_disk_ko(monkeypatch):
     fake_disks(monkeypatch, {"C:\\": Usage(97.0, 2 * GB)})
-    assert make_platform().check_diskspace().startswith("KO==>")
+    assert make_platform().check_diskspace().startswith("CRITICAL==>")
 
 
 # --- Windows services ------------------------------------------------------------------
@@ -73,12 +73,12 @@ def test_windows_services_running(monkeypatch):
 
 def test_windows_services_stopped(monkeypatch):
     fake_services(monkeypatch, [("CAST-Console", "running"), ("CAST-Node", "stopped")])
-    assert make_platform(windows_services=["CAST"]).check_windows_services() == "KO - Not running: CAST-Node (stopped)"
+    assert make_platform(windows_services=["CAST"]).check_windows_services() == "CRITICAL - Not running: CAST-Node (stopped)"
 
 
 def test_windows_services_missing(monkeypatch):
     fake_services(monkeypatch, [("Spooler", "running")])
-    assert make_platform(windows_services=["CAST"]).check_windows_services() == "ERR - No service found for: CAST"
+    assert make_platform(windows_services=["CAST"]).check_windows_services() == "ERROR - No service found for: CAST"
 
 
 # --- Console certificate ---------------------------------------------------------------
@@ -89,9 +89,9 @@ def test_certificate_not_checked_for_http():
 
 @pytest.mark.parametrize("days, trusted, expected_start", [
     (200, True, "OK - Certificate expires on"),
-    (10, True, "WARN - Certificate expires on"),
-    (10, False, "WARN - Certificate expires on"),
-    (-1, True, "KO - Certificate has expired on"),
+    (10, True, "WARNING - Certificate expires on"),
+    (10, False, "WARNING - Certificate expires on"),
+    (-1, True, "CRITICAL - Certificate has expired on"),
 ])
 def test_certificate_status(monkeypatch, days, trusted, expected_start):
     expiry = datetime.now(timezone.utc) + timedelta(days=days, hours=1)
@@ -148,12 +148,12 @@ def test_last_analysis_recent(monkeypatch):
 def test_last_analysis_too_old(monkeypatch):
     monkeypatch.setattr(hc.psycopg2, "connect", lambda **k: FakeConnection(date.today() - timedelta(days=45)))
     status = platform_with_central_schema(stale_analysis_days=30).check_last_analysis("g1")
-    assert status.startswith("WARN - Last snapshot on") and "45 days ago, alert threshold: 30 days" in status
+    assert status.startswith("WARNING - Last snapshot on") and "45 days ago, alert threshold: 30 days" in status
 
 
 def test_last_analysis_without_snapshot(monkeypatch):
     monkeypatch.setattr(hc.psycopg2, "connect", lambda **k: FakeConnection(None))
-    assert platform_with_central_schema(stale_analysis_days=30).check_last_analysis("g1") == "WARN - No snapshot found"
+    assert platform_with_central_schema(stale_analysis_days=30).check_last_analysis("g1") == "WARNING - No snapshot found"
 
 
 def test_last_analysis_without_central_schema():
@@ -175,10 +175,10 @@ def test_local_schema_keeps_the_central_schema(monkeypatch):
 def test_problem_items_with_last_analysis_column():
     general = [["CSS Status"], ["OK"]]
     apps = [["Application Name", "License Key in CSS", "Last analysis"],
-            ["a", "OK - fine", "WARN - Last snapshot on 2026-10-01 (74 days ago, alert threshold: 30 days)"],
+            ["a", "OK - fine", "WARNING - Last snapshot on 2026-10-01 (74 days ago, alert threshold: 30 days)"],
             ["b", hc.STATUS_NOT_ANALYZED, "N/A"]]
     assert hc.problem_items(general, apps) == [
-        "a - Last analysis: WARN - Last snapshot on 2026-10-01 (74 days ago, alert threshold: 30 days)"]
+        "a - Last analysis: WARNING - Last snapshot on 2026-10-01 (74 days ago, alert threshold: 30 days)"]
     assert hc.global_exit_code(hc.all_statuses(general, apps)) == hc.EXIT_WARN
 
 
@@ -186,14 +186,14 @@ def test_problem_items_with_last_analysis_column():
 
 def test_write_json_report(tmp_path):
     path = tmp_path / "r.json"
-    general = [["CSS Status", "License Key in Console"], ["OK (x)", "WARN - soon"]]
+    general = [["CSS Status", "License Key in Console"], ["OK (x)", "WARNING - soon"]]
     apps = [["Application Name", "License Key in CSS"], ["a", "OK - fine"]]
     hc.write_json_report(str(path), "host", datetime(2026, 12, 14, 8, 30), "1.0.0.8", hc.EXIT_WARN, general, apps)
     report = json.loads(path.read_text())
     assert report == {
         "host": "host", "generated_on": "2026-12-14T08:30:00", "version": "1.0.0.8",
-        "status": "WARN", "exit_code": 1,
-        "checks": {"CSS Status": "OK (x)", "License Key in Console": "WARN - soon"},
+        "status": "WARNING", "exit_code": 1,
+        "checks": {"CSS Status": "OK (x)", "License Key in Console": "WARNING - soon"},
         "applications": [{"Application Name": "a", "License Key in CSS": "OK - fine"}],
     }
 
@@ -219,7 +219,7 @@ def write_settings(path, **extra):
         "css": {"database": "postgres", "user": "operator", "password": "secret-in-file", "host": "localhost", "port": 2284},
         "console": {"restURL": "http://console/", "standalone_version": {"user": "u", "password": ""},
                     "enterprise_version": {"api_key": ""}},
-        "dashboard_url": "http://dashboard/", "warnDays": 30, "html_file_path": str(path.parent),
+        "dashboard_url": "http://dashboard/", "warnDays_license": 30, "html_file_path": str(path.parent),
     }
     settings.update(extra)
     path.write_text(json.dumps(settings))

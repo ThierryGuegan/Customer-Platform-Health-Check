@@ -38,16 +38,16 @@ HTTP_TIMEOUT = (5, 30)
 
 # Exit codes of the health check, read by Windows Task Scheduler or a monitoring tool.
 EXIT_OK = 0     # every check is OK
-EXIT_WARN = 1   # at least one WARN, no KO and no ERR
-EXIT_KO = 2     # at least one KO
-EXIT_ERR = 3    # at least one check could not be run (ERR), or the report could not be generated
+EXIT_WARN = 1   # at least one WARNING, no CRITICAL and no ERROR
+EXIT_KO = 2     # at least one CRITICAL
+EXIT_ERR = 3    # at least one check could not be run (ERROR), or the report could not be generated
 
 # Returned by get_local_schema() when the console answers but the application has no
 # local schema: the application has been declared but never analyzed. This is not a problem.
 NOT_ANALYZED = "NOT_ANALYZED"
 STATUS_NOT_ANALYZED = "OK - Application declared but no analysis run"
 
-EXIT_LABELS = {EXIT_OK: "OK", EXIT_WARN: "WARN", EXIT_KO: "KO", EXIT_ERR: "ERR"}
+EXIT_LABELS = {EXIT_OK: "OK", EXIT_WARN: "WARNING", EXIT_KO: "CRITICAL", EXIT_ERR: "ERROR"}
 
 def app_directory():
     # Folder of the EXE (or of this script when it is run with Python).
@@ -273,7 +273,7 @@ def notify(notification_settings, state_path, host_name, exit_code, problems, re
     if not settings.get("enabled"):
         return []
     now = now or datetime.now()
-    levels = settings.get("levels") or ["WARN", "KO", "ERR"]
+    levels = settings.get("levels") or ["WARNING", "CRITICAL", "ERROR"]
     # A level that is not in "levels" is handled like OK: it neither alerts nor repeats.
     effective_code = exit_code if EXIT_LABELS[exit_code] in levels else EXIT_OK
 
@@ -340,18 +340,19 @@ def certificate_expiry(host, port, timeout=10):
 
 def status_exit_code(status):
     # Maps one status of the report to an exit code. "N/A" (check not applicable) counts as OK.
+    # The words of versions 1.0.0.x to 1.2.0.0 (WARN, KO, ERR) are still understood.
     status = str(status).strip()
     if status.startswith(("OK", "N/A")):
         return EXIT_OK
-    if status.startswith("WARN"):
+    if status.startswith("WARN"):          # WARNING (and WARN)
         return EXIT_WARN
-    if status.startswith("KO"):
+    if status.startswith(("CRITICAL", "KO")):
         return EXIT_KO
-    # "ERR", "Global Status: ERR" (disk space), None or any unexpected value.
+    # "ERROR", "Global Status: ERROR" (disk space), None or any unexpected value.
     return EXIT_ERR
 
 def global_exit_code(statuses):
-    # Most severe first: KO, then ERR, then WARN, then OK.
+    # Most severe first: CRITICAL, then ERROR, then WARNING, then OK.
     codes = {status_exit_code(status) for status in statuses}
     for code in (EXIT_KO, EXIT_ERR, EXIT_WARN):
         if code in codes:
@@ -403,6 +404,20 @@ def any_value_set(value):
         return any(any_value_set(v) for v in value)
     return value not in (None, "", False)
 
+STATUS_COLORS = {"WARNING": "#E67E00", "CRITICAL": "red", "ERROR": "red"}
+
+def status_cell(value):
+    # Table cell of the report; the leading status word (WARNING, CRITICAL, ERROR) is coloured.
+    # value is already HTML-escaped.
+    match = re.match(r"(WARNING|CRITICAL|ERROR)\b", value)
+    if not match:
+        return f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'>{value}</td>\n"
+    word = match.group(1)
+    weight = " font-weight:bold;" if word == "WARNING" else ""
+    return (f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> "
+            f"<span style='color:{STATUS_COLORS[word]};{weight}'>{word}</span>"
+            f"<span style='color:black;'>{value[len(word):]}</span>\n  </td>")
+
 class Platform():
 
     def __init__(self, css_database, css_user, css_password, css_host, css_port, console_restURL, console_user, console_password, console_api_key, warnDays, dashboard_url,
@@ -429,18 +444,18 @@ class Platform():
         # "read": only reads the imaging settings of the console (default).
         # "validate": also sends them back to the console (PUT) to have them validated.
         self.imaging_check_mode = imaging_check_mode if imaging_check_mode in ("read", "validate") else "read"
-        # Disk space: KO under disk_ko_percent % free, WARN under disk_warn_percent % free
+        # Disk space: CRITICAL under disk_ko_percent % free, WARNING under disk_warn_percent % free
         # or under disk_min_free_gb GB free (0 = no minimum in GB).
         self.disk_warn_percent = float(disk_warn_percent)
         self.disk_ko_percent = float(disk_ko_percent)
         self.disk_min_free_gb = float(disk_min_free_gb or 0)
-        # Last analysis: WARN when the last snapshot is older than this (0 = check disabled).
+        # Last analysis: WARNING when the last snapshot is older than this (0 = check disabled).
         self.stale_analysis_days = int(stale_analysis_days or 0)
-        # Console HTTPS certificate: WARN when it expires within this number of days.
+        # Console HTTPS certificate: WARNING when it expires within this number of days.
         self.certificate_warn_days = int(certificate_warn_days)
         # Windows services that must be running (parts of their names), e.g. ["CAST"].
         self.windows_services = list(windows_services or [])
-        # Windows uptime: WARN / KO when the server has been running for longer than these
+        # Windows uptime: WARNING / CRITICAL when the server has been running for longer than these
         # durations ("30d1h"...). Empty or None = no limit; both empty = check disabled.
         self.uptime_warn = uptime_warn or None
         self.uptime_ko = uptime_ko or None
@@ -570,8 +585,8 @@ class Platform():
             return f"OK {result}"
         
         except Exception as e:
-            logging.error(f"check_postgres_status() :- KO - PostgreSQL connection failed: {e}")
-            return "KO - the database is not accepting connection"
+            logging.error(f"check_postgres_status() :- CRITICAL - PostgreSQL connection failed: {e}")
+            return "CRITICAL - the database is not accepting connection"
 
     def calculate_remaining_days(self, date_string):
         # Get the current date
@@ -610,18 +625,18 @@ class Platform():
         # The expiration date and the remaining days are always shown, so that the
         # report and the log give the same information.
         if not date_string:
-            status = 'WARN - Expiration date of the license key is unknown'
+            status = 'WARNING - Expiration date of the license key is unknown'
             logging.info(f'{caller}() :- {status}')
             return status
         date_string = str(date_string)[:10]
         remaining_days = self.calculate_remaining_days(date_string)
         # The license stays valid until the end of its expiration day.
         if remaining_days < 0:
-            status = f'KO - License key has expired on {date_string}'
+            status = f'CRITICAL - License key has expired on {date_string}'
         elif remaining_days == 0:
-            status = f'WARN - License key expires today ({date_string}, valid until the end of the day)'
+            status = f'WARNING - License key expires today ({date_string}, valid until the end of the day)'
         elif remaining_days < self.warnDays:
-            status = f'WARN - License key expires on {date_string} ({remaining_days} days left, alert threshold: {self.warnDays} days)'
+            status = f'WARNING - License key expires on {date_string} ({remaining_days} days left, alert threshold: {self.warnDays} days)'
         else:
             status = f'OK - License key expires on {date_string} ({remaining_days} days left)'
         logging.info(f'{caller}() :- {status}')
@@ -644,20 +659,20 @@ class Platform():
             cursor.close()
 
             if result is None or not result[1]:
-                logging.info("check_the_license_key_in_css() :- KO - at the date of the check the license key is not set.")
-                return 'KO - License key is not set'
+                logging.info("check_the_license_key_in_css() :- CRITICAL - at the date of the check the license key is not set.")
+                return 'CRITICAL - License key is not set'
 
             date_string = self.expiry_date_from_license_key(result[1])
             if date_string:
                 return self.license_expiry_status('check_the_license_key_in_css', date_string)
 
-            logging.info("check_the_license_key_in_css() :- WARN - the expiration date could not be read from the license key.")
-            return 'WARN - Expiration date not found in the license key'
+            logging.info("check_the_license_key_in_css() :- WARNING - the expiration date could not be read from the license key.")
+            return 'WARNING - Expiration date not found in the license key'
         except Exception as e:
-            logging.error("check_the_license_key_in_css() :- ERR - some error occurred that prevented to get the status -> "+str(e))
+            logging.error("check_the_license_key_in_css() :- ERROR - some error occurred that prevented to get the status -> "+str(e))
             if app_local_schema is None:
                 return STATUS_NOT_ANALYZED
-            return 'ERR'
+            return 'ERROR'
         finally:
             if connection is not None:
                 connection.close()
@@ -668,19 +683,19 @@ class Platform():
             rsp = self.console_license_response()
             if rsp.status_code != 200:
                 # The console answers but gives no license: its initial configuration is not done.
-                status = f"KO - Imaging Console Initial configuration is not done (HTTP status {rsp.status_code})"
+                status = f"CRITICAL - Imaging Console Initial configuration is not done (HTTP status {rsp.status_code})"
                 logging.info(f'check_the_license_key_in_console() :- {status}')
                 return status
             license_key_details = json.loads(rsp.text)
 
             if not license_key_details.get("license"):
-                logging.info('check_the_license_key_in_console() :- KO - at the date of the check the license key is not set.')
-                return 'KO - License key is not set'
+                logging.info('check_the_license_key_in_console() :- CRITICAL - at the date of the check the license key is not set.')
+                return 'CRITICAL - License key is not set'
             else:
                 return self.license_expiry_status('check_the_license_key_in_console', license_key_details.get("expirationDate"))
         except Exception as e:
-            logging.error("check_the_license_key_in_console() :- ERR - some error occurred that prevented to get the status -> "+str(e))
-            return 'ERR'
+            logging.error("check_the_license_key_in_console() :- ERROR - some error occurred that prevented to get the status -> "+str(e))
+            return 'ERROR'
 
     def check_diskspace(self):
         try:
@@ -696,19 +711,19 @@ class Platform():
                     drive = partition.mountpoint
 
                     if percent_free < self.disk_ko_percent:
-                        status = "KO"
+                        status = "CRITICAL"
                     elif percent_free < self.disk_warn_percent or (self.disk_min_free_gb and free_gb < self.disk_min_free_gb):
-                        status = "WARN"
+                        status = "WARNING"
                     else:
                         status = "OK"
 
                     details[drive] = f"{drive}: {status} - ({percent_free:.1f}% free space remaining, {free_gb:.1f} GB)"
                     logging.info(details[drive])
     
-                    if status == "KO":
-                        global_status = "KO"
-                    elif status == "WARN" and global_status != "KO":
-                        global_status = "WARN"
+                    if status == "CRITICAL":
+                        global_status = "CRITICAL"
+                    elif status == "WARNING" and global_status != "CRITICAL":
+                        global_status = "WARNING"
     
                 except PermissionError:
                     details[partition.mountpoint] = f"{partition.mountpoint}: SKIPPED (permission denied)"
@@ -721,8 +736,8 @@ class Platform():
             return report
     
         except Exception as e:
-            logging.error(f"check_diskspace(): ERR - exception occurred: {e}")
-            return f"Global Status: ERR\n(check_diskspace exception: {e})"
+            logging.error(f"check_diskspace(): ERROR - exception occurred: {e}")
+            return f"Global Status: ERROR\n(check_diskspace exception: {e})"
 
 
     def is_aip_console_version_2x(self):
@@ -753,14 +768,14 @@ class Platform():
             return False
 
         except Exception as e:
-            logging.error("check_aip_console_version() :- ERR - some error occurred while checking aip console version -> "+str(e))
+            logging.error("check_aip_console_version() :- ERROR - some error occurred while checking aip console version -> "+str(e))
             return False
 
     def check_HDED(self):
         try:
             def check_HDED_status(service_name_substring):
                 # Returns (status, service name) for the first service whose name contains
-                # service_name_substring, or ('ERR', substring) when there is none.
+                # service_name_substring, or ('ERROR', substring) when there is none.
                 for service in psutil.win_service_iter():
                     service_name = service.name()
                     if service_name_substring.lower() in service_name.lower():
@@ -770,13 +785,13 @@ class Platform():
                                 logging.info(f"check_HDED() :- OK - '{service_name}' service is running.")
                                 return 'OK', service_name
                             else:
-                                logging.error(f"check_HDED() :- KO - '{service_name}' service is not running.")
-                                return 'KO', service_name
+                                logging.error(f"check_HDED() :- CRITICAL - '{service_name}' service is not running.")
+                                return 'CRITICAL', service_name
                         except Exception as e:
-                            logging.error(f"check_HDED() :- ERR - '{service_name}' service could not be read: {e}")
-                            return 'ERR', service_name
-                logging.error(f"check_HDED() :- ERR - no service whose name contains '{service_name_substring}' was found.")
-                return 'ERR', service_name_substring
+                            logging.error(f"check_HDED() :- ERROR - '{service_name}' service could not be read: {e}")
+                            return 'ERROR', service_name
+                logging.error(f"check_HDED() :- ERROR - no service whose name contains '{service_name_substring}' was found.")
+                return 'ERROR', service_name_substring
 
             def check_REST_Client_status(url):
                 try:
@@ -785,11 +800,11 @@ class Platform():
                         logging.info(f"check_REST_Client_status() :- OK - status code is '{response.status_code}' and '{url}' is working.")
                         return 'OK'
                     else:
-                        logging.error(f"check_REST_Client_status() :- KO - status code is '{response.status_code}' and '{url}' is not working.")
-                        return 'KO'
+                        logging.error(f"check_REST_Client_status() :- CRITICAL - status code is '{response.status_code}' and '{url}' is not working.")
+                        return 'CRITICAL'
                 except Exception as e:
-                    logging.error(f"check_REST_Client_status() :- ERR - '{url}' could not be reached: {e}")
-                    return 'ERR'
+                    logging.error(f"check_REST_Client_status() :- ERROR - '{url}' could not be reached: {e}")
+                    return 'ERROR'
                 
             if self.is_aip_console_version_2x():
 
@@ -801,21 +816,21 @@ class Platform():
 
                 if HDED_service_status == 'OK' and HDED_url_status == 'OK':
                     return 'OK'
-                elif HDED_service_status == 'KO':
-                    return f"KO - '{service_name}' service is not running."
-                elif HDED_service_status == 'ERR':
-                    return f"ERR - '{service_name}' service was not found."
-                elif HDED_url_status == 'KO':
-                    return f"KO - '{url}' is not working."
-                elif HDED_url_status == 'ERR':
-                    return f"ERR - while accessing the url - '{url}'." 
+                elif HDED_service_status == 'CRITICAL':
+                    return f"CRITICAL - '{service_name}' service is not running."
+                elif HDED_service_status == 'ERROR':
+                    return f"ERROR - '{service_name}' service was not found."
+                elif HDED_url_status == 'CRITICAL':
+                    return f"CRITICAL - '{url}' is not working."
+                elif HDED_url_status == 'ERROR':
+                    return f"ERROR - while accessing the url - '{url}'." 
                 
             else:
                 return "N/A for AIP Console Version-1.X"
 
         except Exception as e:
-            logging.error(f"check_HDED() :- ERR - the HDED check failed: {e}")
-            return f"ERR - 'hded' service was not found.\n{e}"        
+            logging.error(f"check_HDED() :- ERROR - the HDED check failed: {e}")
+            return f"ERROR - 'hded' service was not found.\n{e}"        
 
     def check_imaging_loaded(self):
 
@@ -831,8 +846,8 @@ class Platform():
                 if rsp.status_code == 200:
                     imaging_details = json.loads(rsp.text) 
                     if not any_value_set(imaging_details):
-                        logging.info("check_imaging_loaded() :- KO - the imaging settings are not set in the console.")
-                        return 'KO - Imaging settings are not set'
+                        logging.info("check_imaging_loaded() :- CRITICAL - the imaging settings are not set in the console.")
+                        return 'CRITICAL - Imaging settings are not set'
                     if self.imaging_check_mode == "read":
                         logging.info("check_imaging_loaded() :- OK - the imaging settings are set (read only check).")
                         return 'OK'
@@ -842,22 +857,22 @@ class Platform():
                         logging.info("check_imaging_loaded() :- OK - imaging is loaded.")
                         return 'OK'
                     else:
-                        logging.info(f"check_imaging_loaded() :- KO - status code {rsp_2.status_code} {rsp_2.reason} - imaging is not loaded.")
-                        return f'KO - status code {rsp_2.status_code} {rsp_2.reason}'
+                        logging.info(f"check_imaging_loaded() :- CRITICAL - status code {rsp_2.status_code} {rsp_2.reason} - imaging is not loaded.")
+                        return f'CRITICAL - status code {rsp_2.status_code} {rsp_2.reason}'
                 else:
-                    logging.error(f"check_imaging_loaded() :- KO - status code {rsp.status_code} {rsp.reason} - imaging is not loaded.")
-                    return f'KO - status code {rsp.status_code} {rsp.reason}'
+                    logging.error(f"check_imaging_loaded() :- CRITICAL - status code {rsp.status_code} {rsp.reason} - imaging is not loaded.")
+                    return f'CRITICAL - status code {rsp.status_code} {rsp.reason}'
 
             except Exception as e:
-                logging.error("check_imaging_loaded() :- ERR - some error occurred that prevented to get the status -> "+str(e))
-                return f'ERR - {e}'
+                logging.error("check_imaging_loaded() :- ERROR - some error occurred that prevented to get the status -> "+str(e))
+                return f'ERROR - {e}'
             
         else:
             return "N/A for AIP Console Version-1.X"
         
     def check_last_analysis(self, guid):
         # Date of the last snapshot of the application, read in the central schema
-        # (table dss_snapshots). WARN when it is older than stale_analysis_days.
+        # (table dss_snapshots). WARNING when it is older than stale_analysis_days.
         central_schema = self._schemas.get(guid, {}).get("central")
         if not central_schema:
             return "N/A - central schema unknown"
@@ -870,17 +885,17 @@ class Platform():
             last = cursor.fetchone()[0]
             cursor.close()
         except Exception as e:
-            logging.error(f"check_last_analysis() :- ERR - the snapshots of {central_schema} could not be read: {e}")
-            return "ERR"
+            logging.error(f"check_last_analysis() :- ERROR - the snapshots of {central_schema} could not be read: {e}")
+            return "ERROR"
         finally:
             if connection is not None:
                 connection.close()
         if last is None:
-            return "WARN - No snapshot found"
+            return "WARNING - No snapshot found"
         last_date = last.date() if isinstance(last, datetime) else last
         days = (datetime.now().date() - last_date).days
         if days > self.stale_analysis_days:
-            return f"WARN - Last snapshot on {last_date.isoformat()} ({days} days ago, alert threshold: {self.stale_analysis_days} days)"
+            return f"WARNING - Last snapshot on {last_date.isoformat()} ({days} days ago, alert threshold: {self.stale_analysis_days} days)"
         return f"OK - Last snapshot on {last_date.isoformat()} ({days} days ago)"
 
     def check_console_certificate(self):
@@ -891,14 +906,14 @@ class Platform():
         try:
             expiry, trusted = certificate_expiry(url.hostname, url.port or 443)
         except Exception as e:
-            logging.error(f"check_console_certificate() :- ERR - the certificate of {url.hostname} could not be read: {e}")
-            return f"ERR - certificate could not be read ({e})"
+            logging.error(f"check_console_certificate() :- ERROR - the certificate of {url.hostname} could not be read: {e}")
+            return f"ERROR - certificate could not be read ({e})"
         days = (expiry.date() - datetime.now(timezone.utc).date()).days
         note = "" if trusted else ", not trusted by this server"
         if days < 0:
-            status = f"KO - Certificate has expired on {expiry.date().isoformat()}{note}"
+            status = f"CRITICAL - Certificate has expired on {expiry.date().isoformat()}{note}"
         elif days < self.certificate_warn_days:
-            status = f"WARN - Certificate expires on {expiry.date().isoformat()} ({days} days left{note})"
+            status = f"WARNING - Certificate expires on {expiry.date().isoformat()} ({days} days left{note})"
         else:
             status = f"OK - Certificate expires on {expiry.date().isoformat()} ({days} days left{note})"
         logging.info(f"check_console_certificate() :- {status}")
@@ -914,13 +929,13 @@ class Platform():
             ko = parse_duration(self.uptime_ko) if self.uptime_ko else None
             warn = parse_duration(self.uptime_warn) if self.uptime_warn else None
         except Exception as e:
-            logging.error(f"check_windows_uptime() :- ERR - {e}")
-            return f"ERR - {e}"
+            logging.error(f"check_windows_uptime() :- ERROR - {e}")
+            return f"ERROR - {e}"
         text = f"Up for {format_duration(uptime)} (since {boot:%Y-%m-%d %H:%M}"
         if ko is not None and uptime > ko:
-            status = f"KO - {text}, alert threshold: {self.uptime_ko})"
+            status = f"CRITICAL - {text}, alert threshold: {self.uptime_ko})"
         elif warn is not None and uptime > warn:
-            status = f"WARN - {text}, alert threshold: {self.uptime_warn})"
+            status = f"WARNING - {text}, alert threshold: {self.uptime_warn})"
         else:
             status = f"OK - {text})"
         logging.info(f"check_windows_uptime() :- {status}")
@@ -933,8 +948,8 @@ class Platform():
         try:
             services = [(service.name(), service.status()) for service in psutil.win_service_iter()]
         except Exception as e:
-            logging.error(f"check_windows_services() :- ERR - the Windows services could not be read: {e}")
-            return f"ERR - the Windows services could not be read ({e})"
+            logging.error(f"check_windows_services() :- ERROR - the Windows services could not be read: {e}")
+            return f"ERROR - the Windows services could not be read ({e})"
         stopped, missing, running = [], [], 0
         for pattern in self.windows_services:
             matching = [(name, status) for name, status in services if pattern.lower() in name.lower()]
@@ -946,9 +961,9 @@ class Platform():
                 else:
                     stopped.append(f"{name} ({status})")
         if stopped:
-            status = "KO - Not running: " + ", ".join(stopped)
+            status = "CRITICAL - Not running: " + ", ".join(stopped)
         elif missing:
-            status = "ERR - No service found for: " + ", ".join(missing)
+            status = "ERROR - No service found for: " + ", ".join(missing)
         else:
             status = f"OK - {running} service(s) running"
         logging.info(f"check_windows_services() :- {status}")
@@ -960,7 +975,7 @@ class Platform():
         if exit_code is not None:
             # Overall status first, so that the result is seen without reading the tables.
             label = EXIT_LABELS[exit_code]
-            color = {"OK": "#1B7F3B", "WARN": "#E67E00"}.get(label, "red")
+            color = {"OK": "#1B7F3B", "WARNING": "#E67E00"}.get(label, "red")
             table_html += (f"<p style='font-size:1.3em;'><b>Overall status:</b> "
                            f"<span style='color:{color}; font-weight:bold;'>{label}</span> (exit code {exit_code})</p>")
         table_html += f"<p> <b>Hostname:</b> {html.escape(str(host_name))} </p>" 
@@ -975,7 +990,7 @@ class Platform():
         # local schema not found...) stay in the tables only.
         def is_license_alert(status):
             status = str(status)
-            return status.startswith(("WARN", "KO")) and "license" in status.lower()
+            return status.startswith(("WARNING", "CRITICAL")) and "license" in status.lower()
 
         license_col = data_general_status[0].index("License Key in Console")
         license_alerts = []
@@ -1006,20 +1021,11 @@ class Platform():
         for row in data_general_status[1:]:
             table_html += "  <tr>\n"
             row = [html.escape(str(value)).replace("\n", "<br/>") for value in row]
-            for i in range(len(row)):
-                if row[i].startswith("WARN"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#E67E00; font-weight:bold;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
-                elif row[i].startswith("KO"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}</span><span style='color:black;'>{row[i][2:]}</span>\n  </td>"
-                elif row[i].startswith("ERR"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:3]}</span><span style='color:black;'>{row[i][3:]}</span>\n  </td>"
-
-                else:
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'>{row[i]}</td>\n"
-
+            for value in row:
+                table_html += status_cell(value)
             table_html += "  </tr>\n"
-        table_html += "</table>"   
-           
+        table_html += "</table>"
+
         table_html += "</p> <br/>"
         table_html += "<table style='border:1px solid black; border-collapse: collapse;'>\n"  # Adding 'border' attribute to add borders
         # Create table header
@@ -1029,26 +1035,17 @@ class Platform():
             header = html.escape(str(header))
             table_html += f"    <th style='border:1px solid black; border-collapse: collapse;'>&nbsp&nbsp{header}&nbsp&nbsp</th>\n"
         table_html += "  </tr>\n"
-        
+
         # Create table rows
         for row in data[1:]:
             table_html += "  <tr>\n"
             row = [html.escape(str(value)).replace("\n", "<br/>") for value in row]
-            for i in range(len(row)):
-                if i == 0:
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse;'> {row[i]}</td>\n"
-                elif row[i].startswith("WARN"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:#E67E00; font-weight:bold;'>{row[i][:4]} </span><span style='color:black;'>{row[i][4:]}</span>\n  </td>"
-                elif row[i].startswith("KO"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:2]}</span><span style='color:black;'>{row[i][2:]}</span>\n  </td>"
-                elif row[i].startswith("ERR") or row[i].startswith("N/A"):
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'> <span style='color:red;'>{row[i][:3]}</span><span style='color:black;'>{row[i][3:]}</span>\n  </td>"
-                else:
-                    table_html += f"<td style='border:1px solid black; border-collapse: collapse; text-align: center;'>{row[i]}</td>\n"
-
+            table_html += f"<td style='border:1px solid black; border-collapse: collapse;'> {row[0]}</td>\n"
+            for value in row[1:]:
+                table_html += status_cell(value)
             table_html += "  </tr>\n"
         table_html += "</table>"
-        
+
         return table_html
 
 
@@ -1107,7 +1104,7 @@ def run_checks(platform_obj):
                     last_analysis = platform_obj.check_last_analysis(app_guid)
             else:
                 logging.info(f'Not able to get the local schema of application [{application}] / app_guid [{app_guid}].')
-                license_status = 'KO - Not able to get local schema'
+                license_status = 'CRITICAL - Not able to get local schema'
             table_data.append([application, license_status] + ([last_analysis] if check_analyses else []))
 
             logging.info('-----------------------------------------------------------------------------------------')
@@ -1119,58 +1116,63 @@ def run_checks(platform_obj):
     return [general_headers, general_values], table_data
 
 
+# Names used by versions 1.0.0.x to 1.2.0.0 for settings whose official name is the one
+# of version 1.1.0.0: (path of the old name, path of the official name).
+RENAMED_SETTINGS = [
+    (("warnDays",), ("warnDays_license",)),
+    (("disk_space", "warn_percent"), ("thresholds", "disk_space", "disk_space_warning")),
+    (("disk_space", "ko_percent"), ("thresholds", "disk_space", "disk_space_critical")),
+    (("disk_space", "min_free_gb"), ("thresholds", "disk_space", "disk_space_min_free_gb")),
+    (("uptime", "warn"), ("thresholds", "windows", "uptime_warning")),
+    (("uptime", "ko"), ("thresholds", "windows", "uptime_critical")),
+]
+# Notification levels of versions 1.0.0.8 to 1.2.0.0.
+RENAMED_LEVELS = {"WARN": "WARNING", "KO": "CRITICAL", "ERR": "ERROR"}
+
+
 def migrate_settings(data):
-    # Reads the setting names of version 1.1.0.0 (not published on GitHub) as the current
-    # ones, so that its settings file keeps working. Returns (settings, notes): a copy with
-    # the current names, and one warning per old name found.
+    # The official setting names are those of version 1.1.0.0 (warnDays_license,
+    # thresholds...). The names of versions 1.0.0.x to 1.2.0.0 (warnDays, disk_space,
+    # uptime) are still read. Returns (settings, notes): a copy with the official names,
+    # and one warning per old name found.
     data = copy.deepcopy(data)
     notes = []
     if not isinstance(data, dict):
         return data, notes
-
-    def move(value, old, target, name, convert=None):
-        if value is None:
-            return
-        if name in target:
-            notes.append(f"{old}: old name of version 1.1.0.0, ignored because {name} is also set; remove it")
-            return
-        try:
-            target[name] = convert(value) if convert else value
-        except (TypeError, ValueError):
-            target[name] = value
-        notes.append(f"{old}: old name of version 1.1.0.0, read as {name}; rename it")
-
-    def number(value):
-        number_value = float(value)
-        return int(number_value) if number_value.is_integer() else number_value
-
-    if "warnDays_license" in data:
-        move(data.pop("warnDays_license"), "warnDays_license", data, "warnDays")
-    thresholds = data.pop("thresholds", None)
-    if isinstance(thresholds, dict):
-        disk_old = thresholds.get("disk_space") or {}
-        windows_old = thresholds.get("windows") or {}
-        if disk_old:
-            disk = data.setdefault("disk_space", {}) if isinstance(data.get("disk_space", {}), dict) else {}
-            move(disk_old.get("disk_space_warning"), "thresholds.disk_space.disk_space_warning", disk, "warn_percent", number)
-            move(disk_old.get("disk_space_critical"), "thresholds.disk_space.disk_space_critical", disk, "ko_percent", number)
-        if windows_old:
-            uptime = data.setdefault("uptime", {}) if isinstance(data.get("uptime", {}), dict) else {}
-            move(windows_old.get("uptime_warning"), "thresholds.windows.uptime_warning", uptime, "warn")
-            move(windows_old.get("uptime_critical"), "thresholds.windows.uptime_critical", uptime, "ko")
-        known = {("disk_space", "disk_space_warning"), ("disk_space", "disk_space_critical"),
-                 ("windows", "uptime_warning"), ("windows", "uptime_critical")}
-        for group, values in thresholds.items():
-            for key in (values if isinstance(values, dict) else {"": None}):
-                if (group, key) not in known:
-                    notes.append(f"thresholds.{group}{'.' + key if key else ''}: unknown setting of version 1.1.0.0, it is ignored")
-    elif thresholds is not None:
-        notes.append("thresholds: unknown setting of version 1.1.0.0, it is ignored")
+    for old_path, new_path in RENAMED_SETTINGS:
+        parent = data
+        for key in old_path[:-1]:
+            parent = parent.get(key) if isinstance(parent, dict) else None
+        if not isinstance(parent, dict) or old_path[-1] not in parent:
+            continue
+        value = parent.pop(old_path[-1])
+        old_name, new_name = ".".join(old_path), ".".join(new_path)
+        target = data
+        for key in new_path[:-1]:
+            if not isinstance(target.get(key), dict):
+                target[key] = {}
+            target = target[key]
+        if new_path[-1] in target:
+            notes.append(f"{old_name}: name of versions 1.0.0.x to 1.2.0.0, ignored because {new_name} is also set; remove it")
+        else:
+            target[new_path[-1]] = value
+            notes.append(f"{old_name}: name of versions 1.0.0.x to 1.2.0.0, read as {new_name}; rename it")
+    # Remove the old groups once emptied.
+    for group in ("disk_space", "uptime"):
+        if data.get(group) == {}:
+            del data[group]
+    notifications = data.get("notifications")
+    if isinstance(notifications, dict) and isinstance(notifications.get("levels"), list):
+        levels = notifications["levels"]
+        if any(level in RENAMED_LEVELS for level in levels):
+            notifications["levels"] = [RENAMED_LEVELS.get(level, level) for level in levels]
+            notes.append("notifications.levels: WARN / KO / ERR are the words of versions 1.0.0.8 to 1.2.0.0, "
+                         "read as WARNING / CRITICAL / ERROR; rename them")
     return data, notes
 
 
 def load_settings(settings_path):
-    # Returns (settings, notes): the settings with the current names, and the warnings
+    # Returns (settings, notes): the settings with the official names, and the warnings
     # about old names (see migrate_settings()).
     with open(settings_path) as f:
         return migrate_settings(json.load(f))
@@ -1183,8 +1185,9 @@ def with_final_slash(url):
 
 def make_platform(data):
     # Creates the Platform from the settings, with the secrets read by resolve_secret().
-    disk = data.get('disk_space', {})
-    uptime = data.get('uptime', {})
+    thresholds = data.get('thresholds', {})
+    disk = thresholds.get('disk_space', {})
+    uptime = thresholds.get('windows', {})
     return Platform(
         data['css']['database'], data['css']['user'],
         resolve_secret('css_password', data['css']['password'])[0],
@@ -1192,24 +1195,25 @@ def make_platform(data):
         with_final_slash(data['console']['restURL']), data['console']['standalone_version']['user'],
         resolve_secret('console_password', data['console']['standalone_version']['password'])[0],
         resolve_secret('console_api_key', data['console']['enterprise_version']['api_key'])[0],
-        data['warnDays'], with_final_slash(data['dashboard_url']),
+        data['warnDays_license'], with_final_slash(data['dashboard_url']),
         sync_css_license_keys=data.get('sync_css_license_keys', False),
         imaging_check_mode=data.get('imaging_check_mode', 'read'),
-        disk_warn_percent=disk.get('warn_percent', 10),
-        disk_ko_percent=disk.get('ko_percent', 5),
-        disk_min_free_gb=disk.get('min_free_gb', 0),
+        disk_warn_percent=float(disk.get('disk_space_warning', 10)),
+        disk_ko_percent=float(disk.get('disk_space_critical', 5)),
+        disk_min_free_gb=float(disk.get('disk_space_min_free_gb', 0) or 0),
         stale_analysis_days=data.get('stale_analysis_days', 0),
         certificate_warn_days=data.get('certificate_warn_days', 30),
         windows_services=data.get('windows_services', []),
-        uptime_warn=uptime.get('warn'),
-        uptime_ko=uptime.get('ko'),
+        uptime_warn=uptime.get('uptime_warning'),
+        uptime_ko=uptime.get('uptime_critical'),
     )
 
 
 # Description of every setting, used by validate_settings(). Each entry gives the type
 # ("object", "str", "int", "number", "bool" or "list"), whether it is required, and
 # optional constraints: min / max, choices, items (type of list items), duration (such
-# as "30d1h", or empty), email (list of e-mail addresses).
+# as "30d1h", or empty), email (list of e-mail addresses), text_ok (a number may be
+# written as a text, as in version 1.1.0.0: "10").
 SETTINGS_SCHEMA = {
     "css": {"type": "object", "required": True, "fields": {
         "database": {"type": "str", "required": True},
@@ -1229,27 +1233,29 @@ SETTINGS_SCHEMA = {
         }},
     }},
     "dashboard_url": {"type": "str", "required": True},
-    "warnDays": {"type": "int", "required": True, "min": 1},
+    "warnDays_license": {"type": "int", "required": True, "min": 1},
     "html_file_path": {"type": "str", "required": True},
     "retention_days": {"type": "int", "min": 0},
     "sync_css_license_keys": {"type": "bool"},
     "imaging_check_mode": {"type": "str", "choices": ["read", "validate"]},
-    "disk_space": {"type": "object", "fields": {
-        "warn_percent": {"type": "number", "min": 0, "max": 100},
-        "ko_percent": {"type": "number", "min": 0, "max": 100},
-        "min_free_gb": {"type": "number", "min": 0},
+    "thresholds": {"type": "object", "fields": {
+        "windows": {"type": "object", "fields": {
+            "uptime_warning": {"type": "str", "duration": True},
+            "uptime_critical": {"type": "str", "duration": True},
+        }},
+        "disk_space": {"type": "object", "fields": {
+            "disk_space_warning": {"type": "number", "min": 0, "max": 100, "text_ok": True},
+            "disk_space_critical": {"type": "number", "min": 0, "max": 100, "text_ok": True},
+            "disk_space_min_free_gb": {"type": "number", "min": 0, "text_ok": True},
+        }},
     }},
     "stale_analysis_days": {"type": "int", "min": 0},
     "certificate_warn_days": {"type": "int", "min": 0},
     "windows_services": {"type": "list", "items": "str"},
-    "uptime": {"type": "object", "fields": {
-        "warn": {"type": "str", "duration": True},
-        "ko": {"type": "str", "duration": True},
-    }},
     "tls_verify": {"type": "bool"},
     "notifications": {"type": "object", "fields": {
         "enabled": {"type": "bool"},
-        "levels": {"type": "list", "items": "str", "choices": ["WARN", "KO", "ERR"]},
+        "levels": {"type": "list", "items": "str", "choices": ["WARNING", "CRITICAL", "ERROR"]},
         "repeat_hours": {"type": "number", "min": 0},
         "email": {"type": "object", "fields": {
             "smtp_host": {"type": "str"},
@@ -1289,7 +1295,8 @@ def _check_setting(value, spec, path, errors, warnings):
     if not _has_type(value, expected):
         # A number written as text ("2284") still works, because the code converts it.
         if expected in ("int", "number") and isinstance(value, str) and re.fullmatch(r"\s*-?\d+(\.\d+)?\s*", value):
-            warnings.append(f"{path}: written as a text (\"{value}\"); write it as a number, without quotes")
+            if not spec.get("text_ok"):
+                warnings.append(f"{path}: written as a text (\"{value}\"); write it as a number, without quotes")
             value = float(value) if expected == "number" else int(float(value))
         else:
             errors.append(f"{path}: must be {TYPE_NAMES[expected]}, found {json.dumps(value)}")
@@ -1336,16 +1343,22 @@ def validate_settings(data):
     # wrong (unknown name, number written as text).
     errors, warnings = [], []
     _check_setting(data, {"type": "object", "fields": SETTINGS_SCHEMA}, "", errors, warnings)
-    disk = data.get("disk_space") if isinstance(data, dict) else None
-    if isinstance(disk, dict):
-        warn, ko = disk.get("warn_percent", 10), disk.get("ko_percent", 5)
-        if _has_type(warn, "number") and _has_type(ko, "number") and ko > warn:
-            warnings.append(f"disk_space: ko_percent ({ko}) is higher than warn_percent ({warn}), so a drive goes straight to KO")
-    uptime = data.get("uptime") if isinstance(data, dict) else None
-    if isinstance(uptime, dict) and uptime.get("warn") and uptime.get("ko"):
+    thresholds = data.get("thresholds") if isinstance(data, dict) else None
+    thresholds = thresholds if isinstance(thresholds, dict) else {}
+    disk = thresholds.get("disk_space") if isinstance(thresholds.get("disk_space"), dict) else {}
+    try:
+        warn, critical = float(disk.get("disk_space_warning", 10)), float(disk.get("disk_space_critical", 5))
+        if critical > warn:
+            warnings.append(f"thresholds.disk_space: disk_space_critical ({disk.get('disk_space_critical')}) is higher than "
+                            f"disk_space_warning ({disk.get('disk_space_warning', 10)}), so a drive goes straight to CRITICAL")
+    except (TypeError, ValueError):
+        pass
+    windows = thresholds.get("windows") if isinstance(thresholds.get("windows"), dict) else {}
+    if windows.get("uptime_warning") and windows.get("uptime_critical"):
         try:
-            if parse_duration(uptime["warn"]) > parse_duration(uptime["ko"]):
-                warnings.append(f"uptime: warn ({uptime['warn']}) is longer than ko ({uptime['ko']}), so the uptime goes straight to KO")
+            if parse_duration(windows["uptime_warning"]) > parse_duration(windows["uptime_critical"]):
+                warnings.append(f"thresholds.windows: uptime_warning ({windows['uptime_warning']}) is longer than "
+                                f"uptime_critical ({windows['uptime_critical']}), so the uptime goes straight to CRITICAL")
         except ValueError:
             pass
     return errors, warnings
@@ -1360,15 +1373,15 @@ def check_config(settings_path):
     try:
         data, legacy_notes = load_settings(settings_path)
     except Exception as e:
-        print(f"  ERR - the settings file could not be read: {e}")
+        print(f"  ERROR - the settings file could not be read: {e}")
         return EXIT_ERR
     errors, warnings = validate_settings(data)
     warnings = legacy_notes + warnings
     print("Settings check:")
     for message in errors:
-        print(f"  ERR - {message}")
+        print(f"  ERROR - {message}")
     for message in warnings:
-        print(f"  WARN - {message}")
+        print(f"  WARNING - {message}")
     if not errors and not warnings:
         print("  OK - every setting is valid")
 
@@ -1384,7 +1397,7 @@ def check_config(settings_path):
     print(f"Reports and logs folder: {output} ({'writable' if writable else 'NOT WRITABLE OR MISSING'})")
     if not writable:
         errors.append("output folder")
-        print(f"  ERR - the reports and logs folder {output} does not exist or cannot be written")
+        print(f"  ERROR - the reports and logs folder {output} does not exist or cannot be written")
     notifications = data.get('notifications') if isinstance(data.get('notifications'), dict) else {}
     email = notifications.get('email') if isinstance(notifications.get('email'), dict) else {}
     console = data['console'] if isinstance(data['console'], dict) else {}
@@ -1412,7 +1425,7 @@ def check_config(settings_path):
     print(f"Notifications: {state}, channels: {', '.join(channels) or 'none'}")
     if notifications.get('enabled') and not channels:
         errors.append("notifications enabled without any channel")
-        print("  ERR - notifications enabled without any channel")
+        print("  ERROR - notifications enabled without any channel")
     if errors:
         return EXIT_ERR
     return EXIT_WARN if warnings else EXIT_OK
@@ -1452,10 +1465,10 @@ def encrypt_password():
     # --encrypt: asks for a password twice and prints it in the CRYPTED2 format.
     password = getpass.getpass("Password to encrypt: ")
     if not password:
-        print("ERR - empty password")
+        print("ERROR - empty password")
         return EXIT_ERR
     if getpass.getpass("Same password again: ") != password:
-        print("ERR - the two passwords differ")
+        print("ERROR - the two passwords differ")
         return EXIT_ERR
     print(encrypt_crypted2(password))
     print("Paste this value in the settings file instead of the password.")
@@ -1474,7 +1487,7 @@ def parse_arguments(argv):
 
 
 def main(argv=None):
-    # Runs the health check and returns its exit code (0 = OK, 1 = WARN, 2 = KO, 3 = ERR).
+    # Runs the health check and returns its exit code (0 = OK, 1 = WARNING, 2 = CRITICAL, 3 = ERROR).
     args = parse_arguments(sys.argv[1:] if argv is None else argv)
     if args.encrypt:
         return encrypt_password()
@@ -1482,7 +1495,7 @@ def main(argv=None):
         try:
             settings_path = args.settings or find_settings_file()
         except FileNotFoundError as e:
-            print(f"ERR - {e}")
+            print(f"ERROR - {e}")
             return EXIT_ERR
         return check_config(settings_path) if args.check_config else test_notification(settings_path)
 
@@ -1503,9 +1516,9 @@ def main(argv=None):
         setting_errors, setting_warnings = validate_settings(data)
         setting_warnings = legacy_notes + setting_warnings
         for message in setting_errors:
-            logging.error(f"settings :- ERR - {message}")
+            logging.error(f"settings :- ERROR - {message}")
         for message in setting_warnings:
-            logging.warning(f"settings :- WARN - {message}")
+            logging.warning(f"settings :- WARNING - {message}")
 
         configure_tls(data.get('tls_verify', True))
         platform_obj = make_platform(data)
@@ -1546,11 +1559,11 @@ def main(argv=None):
             logging.error(f"cleanup_old_outputs() :- the old reports and logs could not be deleted: {e}")
 
     except Exception as e:
-        print(f"ERR - the health check could not be completed: {e}")
-        logging.error(f"main() :- ERR - the health check could not be completed: {e}")
+        print(f"ERROR - the health check could not be completed: {e}")
+        logging.error(f"main() :- ERROR - the health check could not be completed: {e}")
 
     print(f"Exit code: {exit_code} ({EXIT_LABELS[exit_code]})")
-    logging.info(f"exit code: {exit_code} (0 = OK, 1 = WARN, 2 = KO, 3 = ERR)")
+    logging.info(f"exit code: {exit_code} (0 = OK, 1 = WARNING, 2 = CRITICAL, 3 = ERROR)")
     return exit_code
 
 

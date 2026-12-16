@@ -73,8 +73,8 @@ def test_uptime_disabled_by_default():
 
 @pytest.mark.parametrize("days, expected_start", [
     (3, "OK - Up for 3d 0h 0m (since 2026-12-13 09:00)"),
-    (31, "WARN - Up for 31d 0h 0m (since 2026-11-15 09:00, alert threshold: 30d1h)"),
-    (46, "KO - Up for 46d 0h 0m (since 2026-10-31 09:00, alert threshold: 45d1h)"),
+    (31, "WARNING - Up for 31d 0h 0m (since 2026-11-15 09:00, alert threshold: 30d1h)"),
+    (46, "CRITICAL - Up for 46d 0h 0m (since 2026-10-31 09:00, alert threshold: 45d1h)"),
 ])
 def test_uptime_status(monkeypatch, days, expected_start):
     platform = platform_up_for(monkeypatch, days, uptime_warn="30d1h", uptime_ko="45d1h")
@@ -83,7 +83,7 @@ def test_uptime_status(monkeypatch, days, expected_start):
 
 def test_uptime_invalid_threshold(monkeypatch):
     platform = platform_up_for(monkeypatch, 3, uptime_warn="30 days")
-    assert platform.check_windows_uptime(now=NOW).startswith("ERR - invalid duration")
+    assert platform.check_windows_uptime(now=NOW).startswith("ERROR - invalid duration")
 
 
 @pytest.mark.parametrize("text, seconds", [("30d1h", 30 * 86400 + 3600), ("2d", 172800), ("12h30m", 45000), ("90s", 90)])
@@ -109,43 +109,68 @@ def settings_1_1():
     }
 
 
-def test_settings_of_version_1_1_are_read():
+def test_settings_of_version_1_1_are_official():
+    # The names of version 1.1.0.0 are the official ones: no warning, values read as they are.
     data, notes = hc.migrate_settings(settings_1_1())
-    assert data["warnDays"] == 15
-    assert data["disk_space"] == {"warn_percent": 10, "ko_percent": 5}
-    assert data["uptime"] == {"warn": "30d1h", "ko": "45d1h"}
-    assert "thresholds" not in data and "warnDays_license" not in data
-    assert "warnDays_license: old name of version 1.1.0.0, read as warnDays; rename it" in notes
-    assert len(notes) == 5
-    # Once read with the current names, the file is valid.
+    assert notes == []
+    assert hc.validate_settings(data) == ([], [])
+    platform = hc.make_platform(data)
+    assert platform.warnDays == 15
+    assert (platform.disk_warn_percent, platform.disk_ko_percent) == (10, 5)
+    assert (platform.uptime_warn, platform.uptime_ko) == ("30d1h", "45d1h")
+
+
+def settings_1_2():
+    # Names used by versions 1.0.0.x to 1.2.0.0.
+    data = settings_1_1()
+    data.pop("warnDays_license")
+    data.pop("thresholds")
+    data.update(warnDays=30, disk_space={"warn_percent": 15, "ko_percent": 3, "min_free_gb": 20},
+                uptime={"warn": "2d", "ko": "3d"}, notifications={"levels": ["WARN", "KO"]})
+    return data
+
+
+def test_settings_of_versions_1_0_to_1_2_are_still_read():
+    data, notes = hc.migrate_settings(settings_1_2())
+    assert data["warnDays_license"] == 30
+    assert data["thresholds"] == {
+        "disk_space": {"disk_space_warning": 15, "disk_space_critical": 3, "disk_space_min_free_gb": 20},
+        "windows": {"uptime_warning": "2d", "uptime_critical": "3d"},
+    }
+    assert data["notifications"]["levels"] == ["WARNING", "CRITICAL"]
+    assert "warnDays" not in data and "disk_space" not in data and "uptime" not in data
+    assert "warnDays: name of versions 1.0.0.x to 1.2.0.0, read as warnDays_license; rename it" in notes
+    assert "disk_space.ko_percent: name of versions 1.0.0.x to 1.2.0.0, read as thresholds.disk_space.disk_space_critical; rename it" in notes
+    assert len(notes) == 7
     assert hc.validate_settings(data) == ([], [])
 
 
-def test_current_name_wins_over_the_old_one():
-    old = settings_1_1()
-    old["warnDays"] = 30
-    data, notes = hc.migrate_settings(old)
-    assert data["warnDays"] == 30
-    assert "warnDays_license: old name of version 1.1.0.0, ignored because warnDays is also set; remove it" in notes
+def test_official_name_wins_over_the_old_one():
+    data = settings_1_1()
+    data["warnDays"] = 30
+    data, notes = hc.migrate_settings(data)
+    assert data["warnDays_license"] == 15
+    assert "warnDays: name of versions 1.0.0.x to 1.2.0.0, ignored because warnDays_license is also set; remove it" in notes
 
 
-def test_unknown_threshold_of_version_1_1():
-    old = settings_1_1()
-    old["thresholds"]["memory"] = {"memory_warning": "90"}
-    _, notes = hc.migrate_settings(old)
-    assert "thresholds.memory.memory_warning: unknown setting of version 1.1.0.0, it is ignored" in notes
+def test_unknown_threshold():
+    data = settings_1_1()
+    data["thresholds"]["memory"] = {"memory_warning": "90"}
+    _, warnings = hc.validate_settings(hc.migrate_settings(data)[0])
+    assert "thresholds.memory: unknown setting, it is ignored" in warnings
 
 
-def test_check_config_accepts_a_settings_file_of_version_1_1(tmp_path, capsys, monkeypatch):
+def test_check_config_accepts_the_settings_file_of_version_1_1(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(hc, "keyring", None)
-    old = settings_1_1()
-    old["html_file_path"] = str(tmp_path)
+    monkeypatch.delenv("CPHC_CSS_PASSWORD", raising=False)
+    data = settings_1_1()
+    data["html_file_path"] = str(tmp_path)
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps(old))
-    assert hc.main(["--check-config", "--settings", str(path)]) == hc.EXIT_WARN
+    path.write_text(json.dumps(data))
+    assert hc.main(["--check-config", "--settings", str(path)]) == hc.EXIT_OK
     out = capsys.readouterr().out
-    assert "WARN - warnDays_license: old name of version 1.1.0.0, read as warnDays; rename it" in out
-    assert "ERR -" not in out
+    assert "OK - every setting is valid" in out
+    assert "WARNING -" not in out and "ERROR -" not in out
 
 
 # --- URLs and certificates --------------------------------------------------------------
