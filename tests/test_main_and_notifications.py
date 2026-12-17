@@ -250,7 +250,8 @@ def test_main_all_ok(full_run):
     assert full_run() == hc.EXIT_OK
     reports = [f for f in os.listdir(full_run.out) if f.endswith(".html")]
     assert len(reports) == 1 and reports[0].startswith("testhost_")
-    page = (full_run.out / reports[0]).read_text()
+    page = (full_run.out / reports[0]).read_text(encoding="utf-8")
+    assert page.startswith("<!DOCTYPE html>") and '<meta charset="utf-8">' in page
     assert "Overall status:</b> <span style='color:#1B7F3B; font-weight:bold;'>OK</span> (exit code 0)" in page
     assert f"Version-{hc.read_version()}" in page
     assert full_run.updates == []          # the CSS is not written by default
