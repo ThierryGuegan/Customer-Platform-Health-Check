@@ -267,7 +267,7 @@ Every status starts with `OK`, `WARNING`, `CRITICAL`, `ERROR` or `N/A`. The last
 
 | Check | Status | Explanation | Action to be taken | Who (RACI) | Exit code |
 |---|---|---|---|---|---|
-| CSS Status | `OK (...)` (followed by the PostgreSQL version) | | None | | 0 |
+| CSS Status | `OK - <PostgreSQL version>` | | None | | 0 |
 | CSS Status | `CRITICAL - the database is not accepting connection` | | Possibly restart the CSS service | | 2 |
 | DiskSpace | `OK==>` / `WARNING==>` / `CRITICAL==>` followed by one line per drive | Lowest status of the drives, see `thresholds.disk_space` | Free space on the drive | | 0 / 1 / 2 |
 | DiskSpace | `Global Status: ERROR (...)` | The drives could not be read | See the log file | | 3 |
@@ -324,7 +324,7 @@ In `html_file_path`:
 
 | File | Content |
 |---|---|
-| `<hostname>_<date>_<time>.html` | HTML report of the run |
+| `<hostname>_<date>_<time>.html` | HTML report of the run (UTF-8 page) |
 | `<hostname>_<date>_<time>.json` | Same results in JSON: host, date, version, overall status, exit code, every check and every application |
 | `<hostname>_latest.json` | Copy of the last JSON report, always at the same path, for monitoring tools |
 | `Customer_Platform_Health_Check_<date>_<time>.log` | Log of the run: settings file used, settings check, every check, exit code |

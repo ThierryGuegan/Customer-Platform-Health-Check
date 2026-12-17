@@ -94,7 +94,9 @@ def test_certificate_not_checked_for_http():
     (-1, True, "CRITICAL - Certificate has expired on"),
 ])
 def test_certificate_status(monkeypatch, days, trusted, expected_start):
-    expiry = datetime.now(timezone.utc) + timedelta(days=days, hours=1)
+    # Noon of the target day, so that the result does not depend on the time the test runs.
+    target_day = datetime.now(timezone.utc).date() + timedelta(days=days)
+    expiry = datetime(target_day.year, target_day.month, target_day.day, 12, tzinfo=timezone.utc)
     monkeypatch.setattr(hc, "certificate_expiry", lambda host, port: (expiry, trusted))
     platform = hc.Platform("postgres", "operator", "pwd", "localhost", 2284, "https://console:8443/",
                            "user", "pwd", "key", 30, "http://dashboard/", certificate_warn_days=30)

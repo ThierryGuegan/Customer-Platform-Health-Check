@@ -4,6 +4,19 @@ Each version lists first what to check **before upgrading**, then the changes. W
 
 The section of a version is used as the text of its GitHub release.
 
+## 1.3.1.0
+
+Small fixes of the HTML report, seen on a production server.
+
+### Before upgrading
+- Nothing to change. A tool that reads the **CSS Status** text: it is now `OK - PostgreSQL 13.0, ...` instead of `OK ('PostgreSQL 13.0, ...',)`; it still starts with `OK`.
+
+### Changed
+- **CSS Status** shows the PostgreSQL version as text: `OK - PostgreSQL 13.0, compiled by ...`.
+- The date of the report has no microseconds: `2026-12-18 00:19:18`.
+- The report is a complete HTML page declared and written in UTF-8, with a title: names with accents are shown correctly by every browser.
+- No more stray closing tags in the report; no trailing space after `OK==>` in the disk space status.
+
 ## 1.3.0.0
 
 Back to the setting names and the status words of version 1.1.0.0.

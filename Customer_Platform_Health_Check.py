@@ -404,6 +404,13 @@ def any_value_set(value):
         return any(any_value_set(v) for v in value)
     return value not in (None, "", False)
 
+def html_document(body, host_name, generated_on):
+    # Complete HTML page around the report, declared and written in UTF-8, so that
+    # application names with accents are shown correctly by every browser.
+    title = html.escape(f"Health check {host_name} {generated_on:%Y-%m-%d %H:%M}")
+    return ("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
+            f"<title>{title}</title>\n</head>\n<body>\n{body}\n</body>\n</html>\n")
+
 STATUS_COLORS = {"WARNING": "#E67E00", "CRITICAL": "red", "ERROR": "red"}
 
 def status_cell(value):
@@ -582,7 +589,8 @@ class Platform():
             cursor.close()
             connection.close()
 
-            return f"OK {result}"
+            # result is a one-value row: ("PostgreSQL 13.0, compiled by ...",)
+            return f"OK - {result[0]}"
         
         except Exception as e:
             logging.error(f"check_postgres_status() :- CRITICAL - PostgreSQL connection failed: {e}")
@@ -731,7 +739,7 @@ class Platform():
     
             sorted_drives = sorted(details.keys(), key=lambda x: x.upper())
     
-            report = global_status + "==> \n"
+            report = global_status + "==>\n"
             report += "\n".join(details[d] for d in sorted_drives)
             return report
     
@@ -982,8 +990,8 @@ class Platform():
         table_html += f"<p> <b>CSS Host:</b> {self.css_host} <b>Database:</b> {self.css_database} <b>Port:</b> {self.css_port} </p>" 
         table_html += f"<p> <b>Console rest URL:</b> {self.console_restURL} <b>Dashboard URL:</b> {self.dashboard_url} </p>" 
                 
-        table_html += f"<p> <b>Generated on:</b> {current_date_time} <b>Customer_Platform_Health_Check.exe: </b> {exe_version} </p> <br/>" 
-        table_html += "</p> <br/>"
+        generated_on = current_date_time.strftime("%Y-%m-%d %H:%M:%S") if isinstance(current_date_time, datetime) else current_date_time
+        table_html += f"<p> <b>Generated on:</b> {generated_on} <b>Customer_Platform_Health_Check.exe: </b> {exe_version} </p> <br/>"
 
         # License alert banner: lists every license that is about to expire, has expired,
         # is not set or has no readable expiration date. Other errors (database down,
@@ -1026,7 +1034,7 @@ class Platform():
             table_html += "  </tr>\n"
         table_html += "</table>"
 
-        table_html += "</p> <br/>"
+        table_html += "<br/>"
         table_html += "<table style='border:1px solid black; border-collapse: collapse;'>\n"  # Adding 'border' attribute to add borders
         # Create table header
         header_row = data[0]
@@ -1532,8 +1540,8 @@ def main(argv=None):
         html_table = platform_obj.create_html_table(table_data, table_data_general_status, host_name, current_date_time, exe_version, exit_code=overall_exit_code)
         current_time = datetime.now().strftime("%Y%m%d_%H%M%S")
         local_html_path = os.path.join(html_file_path, f'{host_name}_{current_time}.html')
-        with open(local_html_path, "w") as file:
-            file.write(html_table)
+        with open(local_html_path, "w", encoding="utf-8") as file:
+            file.write(html_document(html_table, host_name, current_date_time))
         for json_name in (f'{host_name}_{current_time}.json', f'{host_name}_latest.json'):
             write_json_report(os.path.join(html_file_path, json_name), host_name, current_date_time, version,
                               overall_exit_code, table_data_general_status, table_data)
