@@ -4,7 +4,9 @@ Each version lists first what to check **before upgrading**, then the changes. W
 
 The section of a version is used as the text of its GitHub release.
 
-## Unreleased
+## 1.3.2.0
+
+Servers where a part of the platform is not installed (for example an analysis server without console) get `N/A` instead of `ERROR`, as in version 1.1.0.0.
 
 ### Before upgrading
 - Nothing to change. On a server without console (empty `console.restURL`), the console checks are now `N/A` instead of `ERROR`, and the exit code is no longer `3` because of it.
