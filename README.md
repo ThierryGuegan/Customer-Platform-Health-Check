@@ -137,7 +137,7 @@ Required settings:
 | `warnDays_license` | License alert threshold: a license that expires in fewer than `warnDays_license` days is `WARNING`. 30 suits licenses renewed every year. |
 | `html_file_path` | Folder of the reports and logs. |
 
-A final `/` is added to `console.restURL` and `dashboard_url` when it is missing. The passwords and the API key can also be kept out of this file, see [Passwords and API keys](#passwords-and-api-keys).
+A final `/` is added to `console.restURL` and `dashboard_url` when it is missing. On a server where a part of the platform is not installed (for example an analysis server without console), leave its setting empty: `console.restURL`, `dashboard_url`, or `css.host` / `css.database`. Its checks are then `N/A`, which counts as `OK`, as in version 1.1.0.0. The passwords and the API key can also be kept out of this file, see [Passwords and API keys](#passwords-and-api-keys).
 
 Optional settings (a settings file without them uses the defaults):
 
@@ -268,6 +268,7 @@ Every status starts with `OK`, `WARNING`, `CRITICAL`, `ERROR` or `N/A`. The last
 | Check | Status | Explanation | Action to be taken | Who (RACI) | Exit code |
 |---|---|---|---|---|---|
 | CSS Status | `OK - <PostgreSQL version>` | | None | | 0 |
+| CSS Status | `N/A - CSS not configured` | `css.host` or `css.database` is empty; **License Key in CSS** is `N/A` too | None | | 0 |
 | CSS Status | `CRITICAL - the database is not accepting connection` | | Possibly restart the CSS service | | 2 |
 | DiskSpace | `OK==>` / `WARNING==>` / `CRITICAL==>` followed by one line per drive | Lowest status of the drives, see `thresholds.disk_space` | Free space on the drive | | 0 / 1 / 2 |
 | DiskSpace | `Global Status: ERROR (...)` | The drives could not be read | See the log file | | 3 |
@@ -278,10 +279,13 @@ Every status starts with `OK`, `WARNING`, `CRITICAL`, `ERROR` or `N/A`. The last
 | License Key in Console | `CRITICAL - License key is not set` | | Update the license key in the console | | 2 |
 | License Key in Console | `CRITICAL - License key has expired on <date>` | | Update the license key in the console | | 2 |
 | License Key in Console | `CRITICAL - Imaging Console Initial configuration is not done (HTTP status <code>)` | No license key registered in the console: every application will then show `CRITICAL - License key is not set` in CSS | | | 2 |
+| License Key in Console | `N/A - Console URL not configured` | `console.restURL` is empty: no console on this server. **Imaging settings in Console** and the application table are `N/A` too | None | | 0 |
 | License Key in Console | `ERROR` | Most probable case: the console service is not running, does not answer, or its HTTPS certificate is refused | Check the console services on the VM; see `tls_verify` | | 3 |
 | Engineering/Health Dashboard | `OK` | The HDED service runs and its URL answers | None | | 0 |
+| Engineering/Health Dashboard | `OK - Dashboard answers (HDED service not on this server)` | The dashboard is installed on another server and its URL answers | None | | 0 |
+| Engineering/Health Dashboard | `N/A - Dashboard URL not configured` | `dashboard_url` is empty | None | | 0 |
 | Engineering/Health Dashboard | `CRITICAL - '<service>' service is not running.` / `CRITICAL - '<url>' is not working.` | | Start the service, check the dashboard | | 2 |
-| Engineering/Health Dashboard | `ERROR - '<service>' service was not found.` / `ERROR - while accessing the url - '<url>'.` | No HDED service on this server, or the URL could not be reached | Check the dashboard and `dashboard_url` | | 3 |
+| Engineering/Health Dashboard | `ERROR - while accessing the url - '<url>'.` / `ERROR - '<service>' service could not be read.` | The dashboard URL could not be reached, or the local HDED service could not be read | Check the dashboard and `dashboard_url` | | 3 |
 | Engineering/Health Dashboard | `N/A for AIP Console Version-1.X` | Check not applicable | None | | 0 |
 | Imaging settings in Console | `OK` | The imaging settings are set (and, in `"validate"` mode, accepted by the console) | None | | 0 |
 | Imaging settings in Console | `CRITICAL - Imaging settings are not set` | The imaging settings of the console are empty | Set the imaging URL and API key in the console | | 2 |

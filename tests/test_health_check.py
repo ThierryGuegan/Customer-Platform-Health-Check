@@ -250,11 +250,30 @@ class FakeService:
         return self._status
 
 
-def test_hded_service_missing(monkeypatch):
+def test_hded_on_another_server(monkeypatch):
+    # No HDED service on this server, but the dashboard answers: it is installed elsewhere.
     monkeypatch.setattr(hc.Platform, "is_aip_console_version_2x", lambda self: True)
     monkeypatch.setattr(hc.psutil, "win_service_iter", lambda: iter([FakeService("Spooler")]), raising=False)
     monkeypatch.setattr(hc.requests, "get", lambda *a, **k: FakeResponse(200, "ok"))
-    assert make_platform().check_HDED() == "ERROR - 'hded' service was not found."
+    assert make_platform().check_HDED() == "OK - Dashboard answers (HDED service not on this server)"
+
+
+def test_hded_missing_and_dashboard_down(monkeypatch):
+    def down(*a, **k):
+        raise hc.requests.ConnectionError("refused")
+    monkeypatch.setattr(hc.Platform, "is_aip_console_version_2x", lambda self: True)
+    monkeypatch.setattr(hc.psutil, "win_service_iter", lambda: iter([FakeService("Spooler")]), raising=False)
+    monkeypatch.setattr(hc.requests, "get", down)
+    assert make_platform().check_HDED() == "ERROR - while accessing the url - 'http://dashboard/static/default.html'."
+
+
+def test_hded_service_stopped(monkeypatch):
+    services = [FakeService("hded-for-console-ee-service", "stopped")]
+    monkeypatch.setattr(hc.Platform, "is_aip_console_version_2x", lambda self: True)
+    monkeypatch.setattr(hc.psutil, "win_service_iter", lambda: iter(services), raising=False)
+    monkeypatch.setattr(hc.psutil, "win_service_get", lambda name: services[0], raising=False)
+    monkeypatch.setattr(hc.requests, "get", lambda *a, **k: FakeResponse(200, "ok"))
+    assert make_platform().check_HDED() == "CRITICAL - 'hded-for-console-ee-service' service is not running."
 
 
 def test_hded_service_running(monkeypatch):

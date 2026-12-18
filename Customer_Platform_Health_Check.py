@@ -44,6 +44,12 @@ EXIT_ERR = 3    # at least one check could not be run (ERROR), or the report cou
 
 # Returned by get_local_schema() when the console answers but the application has no
 # local schema: the application has been declared but never analyzed. This is not a problem.
+# Parts of the platform that are not configured on this server (empty setting): their
+# checks are not applicable, as in version 1.1.0.0. N/A counts as OK in the exit code.
+STATUS_NO_CONSOLE = "N/A - Console URL not configured"
+STATUS_NO_DASHBOARD = "N/A - Dashboard URL not configured"
+STATUS_NO_CSS = "N/A - CSS not configured"
+
 NOT_ANALYZED = "NOT_ANALYZED"
 STATUS_NOT_ANALYZED = "OK - Application declared but no analysis run"
 
@@ -466,6 +472,11 @@ class Platform():
         # durations ("30d1h"...). Empty or None = no limit; both empty = check disabled.
         self.uptime_warn = uptime_warn or None
         self.uptime_ko = uptime_ko or None
+        # A part with an empty setting is not on this server (for example an analysis node
+        # without console): its checks are N/A instead of ERROR.
+        self.console_configured = bool(str(console_restURL or "").strip())
+        self.dashboard_configured = bool(str(dashboard_url or "").strip())
+        self.css_configured = bool(str(css_host or "").strip()) and bool(str(css_database or "").strip())
         # Answers of the console that are used by several checks, fetched once per run.
         self._console_license_result = None
         self._console_is_2x = None
@@ -489,7 +500,11 @@ class Platform():
         return value
 
     def get_applications_from_console(self):
-        # Returns {application name: guid}, or None when the console could not be read.
+        # Returns {application name: guid}, or None when the console could not be read
+        # or is not configured.
+        if not self.console_configured:
+            logging.info("get_applications_from_console() :- N/A - console URL not configured.")
+            return None
         url = f"{self.console_restURL}api/applications"
         auth = HTTPBasicAuth(f'{self.console_user}', f'{self.console_password}')
         headers = {"X-API-KEY": self.console_api_key}
@@ -505,7 +520,9 @@ class Platform():
 
     def get_the_license_from_the_console(self):
         # Returns the license key of the console, 0 when no key is set,
-        # or None when the console could not be read.
+        # or None when the console could not be read or is not configured.
+        if not self.console_configured:
+            return None
         try:
             rsp = self.console_license_response()
             if rsp.status_code != 200:
@@ -541,6 +558,8 @@ class Platform():
             return None
 
     def update_application_license_key(self, app_local_schema, console_license_key):
+        if not self.css_configured:
+            return
 
         connection = None
         try:
@@ -573,6 +592,9 @@ class Platform():
                 connection.close()
 
     def check_postgres_status(self):
+        if not self.css_configured:
+            logging.info(f"check_postgres_status() :- {STATUS_NO_CSS}")
+            return STATUS_NO_CSS
         try:
             # Establish a connection to the PostgreSQL server
             connection = psycopg2.connect(
@@ -651,6 +673,8 @@ class Platform():
         return status
 
     def check_the_license_key_in_css(self, app_local_schema):
+        if not self.css_configured:
+            return STATUS_NO_CSS
         connection = None
         try:
             # Establish a connection to the PostgreSQL server
@@ -686,6 +710,9 @@ class Platform():
                 connection.close()
 
     def check_the_license_key_in_console(self):
+        if not self.console_configured:
+            logging.info(f"check_the_license_key_in_console() :- {STATUS_NO_CONSOLE}")
+            return STATUS_NO_CONSOLE
 
         try:
             rsp = self.console_license_response()
@@ -750,6 +777,8 @@ class Platform():
 
     def is_aip_console_version_2x(self):
         # Asked once per run: the HDED and imaging checks both need it.
+        if not self.console_configured:
+            return False
         if self._console_is_2x is None:
             self._console_is_2x = self._read_console_is_2x()
         return self._console_is_2x
@@ -780,67 +809,69 @@ class Platform():
             return False
 
     def check_HDED(self):
+        # Engineering/Health Dashboard: its URL must answer and, when the HDED service is
+        # installed on this server, the service must run. A dashboard installed on another
+        # server (no local HDED service) is checked by its URL only.
+        if not self.dashboard_configured:
+            logging.info(f"check_HDED() :- {STATUS_NO_DASHBOARD}")
+            return STATUS_NO_DASHBOARD
+        if self.console_configured and not self.is_aip_console_version_2x():
+            return "N/A for AIP Console Version-1.X"
         try:
-            def check_HDED_status(service_name_substring):
-                # Returns (status, service name) for the first service whose name contains
-                # service_name_substring, or ('ERROR', substring) when there is none.
-                for service in psutil.win_service_iter():
-                    service_name = service.name()
-                    if service_name_substring.lower() in service_name.lower():
-                        try:
-                            status = psutil.win_service_get(service_name).status()
-                            if status == 'running':
-                                logging.info(f"check_HDED() :- OK - '{service_name}' service is running.")
-                                return 'OK', service_name
-                            else:
-                                logging.error(f"check_HDED() :- CRITICAL - '{service_name}' service is not running.")
-                                return 'CRITICAL', service_name
-                        except Exception as e:
-                            logging.error(f"check_HDED() :- ERROR - '{service_name}' service could not be read: {e}")
-                            return 'ERROR', service_name
-                logging.error(f"check_HDED() :- ERROR - no service whose name contains '{service_name_substring}' was found.")
-                return 'ERROR', service_name_substring
-
-            def check_REST_Client_status(url):
-                try:
-                    response = requests.get(url, timeout=HTTP_TIMEOUT, verify=TLS_VERIFY)
-                    if response.status_code == 200:
-                        logging.info(f"check_REST_Client_status() :- OK - status code is '{response.status_code}' and '{url}' is working.")
-                        return 'OK'
-                    else:
-                        logging.error(f"check_REST_Client_status() :- CRITICAL - status code is '{response.status_code}' and '{url}' is not working.")
-                        return 'CRITICAL'
-                except Exception as e:
-                    logging.error(f"check_REST_Client_status() :- ERROR - '{url}' could not be reached: {e}")
-                    return 'ERROR'
-                
-            if self.is_aip_console_version_2x():
-
-                service_name_substring = "hded"
-                HDED_service_status, service_name = check_HDED_status(service_name_substring)
-
-                url = f"{self.dashboard_url}static/default.html"
-                HDED_url_status = check_REST_Client_status(url)
-
-                if HDED_service_status == 'OK' and HDED_url_status == 'OK':
-                    return 'OK'
-                elif HDED_service_status == 'CRITICAL':
-                    return f"CRITICAL - '{service_name}' service is not running."
-                elif HDED_service_status == 'ERROR':
-                    return f"ERROR - '{service_name}' service was not found."
-                elif HDED_url_status == 'CRITICAL':
-                    return f"CRITICAL - '{url}' is not working."
-                elif HDED_url_status == 'ERROR':
-                    return f"ERROR - while accessing the url - '{url}'." 
-                
-            else:
-                return "N/A for AIP Console Version-1.X"
-
+            service_status, service_name = self._local_hded_service()
+            url = f"{self.dashboard_url}static/default.html"
+            url_status = self._dashboard_url_status(url)
         except Exception as e:
             logging.error(f"check_HDED() :- ERROR - the HDED check failed: {e}")
-            return f"ERROR - 'hded' service was not found.\n{e}"        
+            return f"ERROR - the HDED check failed ({e})"
+
+        if service_status == 'CRITICAL':
+            return f"CRITICAL - '{service_name}' service is not running."
+        if service_status == 'ERROR':
+            return f"ERROR - '{service_name}' service could not be read."
+        if url_status == 'CRITICAL':
+            return f"CRITICAL - '{url}' is not working."
+        if url_status == 'ERROR':
+            return f"ERROR - while accessing the url - '{url}'."
+        if service_status == 'NONE':
+            return "OK - Dashboard answers (HDED service not on this server)"
+        return 'OK'
+
+    def _local_hded_service(self, name_part="hded"):
+        # ('OK' / 'CRITICAL' / 'ERROR', service name) for the first local service whose name
+        # contains name_part, or ('NONE', None) when there is none on this server.
+        for service in psutil.win_service_iter():
+            service_name = service.name()
+            if name_part in service_name.lower():
+                try:
+                    status = psutil.win_service_get(service_name).status()
+                except Exception as e:
+                    logging.error(f"check_HDED() :- ERROR - '{service_name}' service could not be read: {e}")
+                    return 'ERROR', service_name
+                if status == 'running':
+                    logging.info(f"check_HDED() :- OK - '{service_name}' service is running.")
+                    return 'OK', service_name
+                logging.error(f"check_HDED() :- CRITICAL - '{service_name}' service is not running.")
+                return 'CRITICAL', service_name
+        logging.info(f"check_HDED() :- no service whose name contains '{name_part}' on this server: only the dashboard URL is checked.")
+        return 'NONE', None
+
+    def _dashboard_url_status(self, url):
+        try:
+            response = requests.get(url, timeout=HTTP_TIMEOUT, verify=TLS_VERIFY)
+        except Exception as e:
+            logging.error(f"check_HDED() :- ERROR - '{url}' could not be reached: {e}")
+            return 'ERROR'
+        if response.status_code == 200:
+            logging.info(f"check_HDED() :- OK - status code is '{response.status_code}' and '{url}' is working.")
+            return 'OK'
+        logging.error(f"check_HDED() :- CRITICAL - status code is '{response.status_code}' and '{url}' is not working.")
+        return 'CRITICAL'
 
     def check_imaging_loaded(self):
+        if not self.console_configured:
+            logging.info(f"check_imaging_loaded() :- {STATUS_NO_CONSOLE}")
+            return STATUS_NO_CONSOLE
 
         if self.is_aip_console_version_2x():
 
@@ -881,6 +912,8 @@ class Platform():
     def check_last_analysis(self, guid):
         # Date of the last snapshot of the application, read in the central schema
         # (table dss_snapshots). WARNING when it is older than stale_analysis_days.
+        if not self.css_configured:
+            return STATUS_NO_CSS
         central_schema = self._schemas.get(guid, {}).get("central")
         if not central_schema:
             return "N/A - central schema unknown"
@@ -1394,9 +1427,12 @@ def check_config(settings_path):
         print("  OK - every setting is valid")
 
     try:
-        print(f"CSS: {data['css']['host']}:{data['css']['port']} database {data['css']['database']} user {data['css']['user']}")
-        print(f"Console: {data['console']['restURL']}")
-        print(f"Dashboard: {data['dashboard_url']}")
+        not_configured = "not configured (its checks are N/A)"
+        css_set = data['css']['host'] and data['css']['database']
+        print(f"CSS: {data['css']['host']}:{data['css']['port']} database {data['css']['database']} user {data['css']['user']}"
+              if css_set else f"CSS: {not_configured}")
+        print(f"Console: {data['console']['restURL'] or not_configured}")
+        print(f"Dashboard: {data['dashboard_url'] or not_configured}")
         output = data['html_file_path']
     except (KeyError, TypeError):
         # Already reported by the settings check.
