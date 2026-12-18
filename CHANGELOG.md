@@ -4,6 +4,15 @@ Each version lists first what to check **before upgrading**, then the changes. W
 
 The section of a version is used as the text of its GitHub release.
 
+## Unreleased
+
+### Before upgrading
+- Nothing to change. On a server without console (empty `console.restURL`), the console checks are now `N/A` instead of `ERROR`, and the exit code is no longer `3` because of it.
+
+### Changed
+- **Parts not configured are N/A**, as in version 1.1.0.0: with an empty `console.restURL`, the console license, the imaging settings and the applications are `N/A - Console URL not configured` and the console is not called; with an empty `dashboard_url`, the dashboard is `N/A - Dashboard URL not configured`; with an empty `css.host` or `css.database`, the CSS checks are `N/A - CSS not configured`. `N/A` counts as `OK` in the exit code. `--check-config` shows these parts as "not configured".
+- **Dashboard on another server**: when the HDED service is not installed on this server, only the dashboard URL is checked: `OK - Dashboard answers (HDED service not on this server)` instead of `ERROR - 'hded' service was not found.`. The dashboard is checked even without console on this server.
+
 ## 1.3.1.0
 
 Small fixes of the HTML report, seen on a production server.
